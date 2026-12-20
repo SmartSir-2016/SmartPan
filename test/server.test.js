@@ -163,6 +163,35 @@ test('运行日志支持数据刮削分类和清理', async () => {
   }
 });
 
+test('删除挂载点会同步删除 mounts 下的对应文件夹', async () => {
+  const ctx = await makeApp();
+  try {
+    const mountRoot = path.join(ctx.root, 'mounts');
+    const pointDir = path.join(mountRoot, '光鸭测试');
+    await fs.mkdir(pointDir, { recursive: true });
+    await fs.writeFile(path.join(pointDir, 'sample.txt'), 'sample');
+    ctx.app.store.mutate((state) => {
+      state.mounts.root = mountRoot;
+      state.mounts.points = [{
+        id: 'a1b2c3',
+        name: '光鸭测试',
+        accountId: '',
+        remotePath: '',
+        mountPath: pointDir,
+        autoStart: false,
+        createdAt: new Date().toISOString(),
+      }];
+    });
+
+    const deleted = await fetch(`${ctx.base}/api/mounts/a1b2c3`, { method: 'DELETE' });
+    assert.equal(deleted.status, 200);
+    await assert.rejects(fs.access(pointDir));
+    assert.equal(ctx.app.store.state.mounts.points.length, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('未登录时 API 受保护，登录后可访问', async () => {
   const ctx = await makeApp('secret-password');
   try {

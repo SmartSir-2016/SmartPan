@@ -452,7 +452,7 @@ volumes:
 
 - 只读挂载，不能通过挂载目录修改网盘文件；
 - 本地挂载依赖 WebDAV 服务，WebDAV 关闭时挂载会失败并提示；
-- 容器重启后会按“自动挂载”恢复；停止或删除挂载点会先结束 rclone 进程；
+- 容器重启后会按“自动挂载”恢复；停止或删除挂载点会先结束 rclone 进程；删除挂载点还会同步删除容器内 `/app/mounts` 下对应文件夹，宿主机挂载的 `./mounts` 目录也会同步移除该文件夹；
 - 如果 `/dev/fuse` 不存在或 rshared 不被支持，容器可能起不来；此时回退到只用 WebDAV 即可。
 
 ### 构建时报 `Transport endpoint is not connected`

@@ -1015,6 +1015,16 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
 
     if (method === 'DELETE' && !action) {
       await mounts.stopPoint(point.id);
+      const mountRoot = path.resolve(store.state.mounts?.root || '/app/mounts');
+      const mountDir = path.resolve(point.mountPath || '');
+      if (mountDir === mountRoot || !mountDir.startsWith(`${mountRoot}${path.sep}`)) {
+        throw badRequest('挂载点目录必须位于挂载根目录下');
+      }
+      try {
+        await fs.rm(mountDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch (error) {
+        throw new AppError(500, `删除挂载目录失败：${error.message}`);
+      }
       store.mutate((state) => {
         state.mounts.points = state.mounts.points.filter((item) => item.id !== point.id);
       });

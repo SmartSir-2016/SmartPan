@@ -277,6 +277,10 @@ const PROJECT_URL = 'https://github.com/SmartSir-2016/SmartPan';
 
 // 当前版本的本地更新说明；有新版本时关于弹窗优先展示 GitHub Release 内容。
 const RELEASE_NOTES = {
+  '1.0.3': [
+    '删除挂载点时同步删除 mounts 下对应文件夹',
+    '更新挂载点删除确认提示',
+  ],
   '1.0.2': [
     '支持 115 网盘、123 云盘、光鸭云盘多账号管理',
     '多网盘目录浏览、STRM 媒体库、WebDAV 共享、Emby 反代',
@@ -9571,7 +9575,7 @@ document.addEventListener('click', async (event) => {
         if (!point) break;
         openConfirm({
           title: `删除挂载点「${point.name}」？`,
-          description: '会先停止挂载，再删除配置。不会删除 网盘文件或已缓存的本地文件。',
+          description: '会先停止挂载，再删除配置和 mounts 下的对应文件夹；不会删除网盘文件。',
           confirmText: '删除挂载点',
           danger: true,
           onConfirm: async () => {
