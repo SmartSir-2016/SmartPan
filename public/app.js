@@ -80,6 +80,8 @@ const state = {
   overview: null,
   settingsData: null,
   system: null,
+  update: null,
+  updateChecking: false,
   tasksData: { tasks: [], activeCount: 0 },
   embyProxies: [],
   accounts: [],
@@ -272,10 +274,17 @@ const LOGIN_BRAND_LOGO = `
 `;
 
 const PROJECT_URL = 'https://github.com/SmartSir-2016/SmartPan';
-const RELEASE_SEEN_KEY = 'smartpan.seenReleaseVersion';
 
-// 每次发布新版本时，在这里按版本号补充「本次版本更新」内容。
+// 当前版本的本地更新说明；有新版本时关于弹窗优先展示 GitHub Release 内容。
 const RELEASE_NOTES = {
+  '1.0.1': [
+    '支持 115 网盘、123 云盘、光鸭云盘多账号管理',
+    '多网盘目录浏览、STRM 媒体库、WebDAV 共享、Emby 反代',
+    '支持跨盘复制和移动，目标暂支持 115 网盘',
+    '光鸭云盘支持非会员大文件播放客户端通道',
+    '目录整理、自动联动、海报墙、字幕和媒体库独立计划',
+    '支持 Docker 自托管部署',
+  ],
   '1.0.0': [
     '支持 115 网盘、123 云盘、光鸭云盘多账号管理',
     '多网盘目录浏览、STRM 媒体库、WebDAV 共享、Emby 反代',
@@ -517,6 +526,20 @@ async function refreshCore() {
   if (!state.browse.accountId) state.browse.accountId = state.activeAccountId;
   state.coreLoaded = true;
   updateChrome();
+  refreshUpdate();
+}
+
+async function refreshUpdate() {
+  if (state.updateChecking) return;
+  state.updateChecking = true;
+  try {
+    state.update = await api('/api/update');
+  } catch {
+    // 检查失败时保留上一次结果，避免网络抖动把已知更新隐藏掉。
+  } finally {
+    state.updateChecking = false;
+    updateChrome();
+  }
 }
 
 const ACCOUNT_AUTO_REFRESH_MS = 5 * 60 * 1000;
@@ -663,26 +686,17 @@ async function loadBrowse({ cid, stack, offset = 0 }) {
   }
 }
 
-function releaseIsSeen(version) {
-  try {
-    return localStorage.getItem(RELEASE_SEEN_KEY) === version;
-  } catch {
-    return false;
-  }
-}
-
-function markReleaseSeen(version) {
-  try {
-    if (version) localStorage.setItem(RELEASE_SEEN_KEY, version);
-  } catch {
-    // 浏览器禁止本地存储时，仍然可以查看关于弹窗。
-  }
-}
-
-function updateReleaseBadge(version) {
+function updateReleaseBadge() {
   const badge = $('#sidebar-update-badge');
   if (!badge) return;
-  badge.hidden = !(version && Array.isArray(RELEASE_NOTES[version]) && !releaseIsSeen(version));
+  const update = state.update || {};
+  const available = update.updateAvailable === true;
+  badge.hidden = !available;
+  if (available && update.latestVersion) {
+    badge.title = `最新版本 ${update.latestVersion}`;
+  } else {
+    badge.removeAttribute('title');
+  }
 }
 
 function updateChrome() {
@@ -695,7 +709,7 @@ function updateChrome() {
   $('#nav-library-count').textContent = String(libraries);
   const version = overview?.system?.version || state.system?.version || '0.1.0';
   $('#sidebar-version').textContent = version;
-  updateReleaseBadge(version);
+  updateReleaseBadge();
 
   const avatar = initials(account.userName);
   $('#top-avatar').textContent = avatar;
@@ -8805,11 +8819,17 @@ function openHelp() {
 function openAbout() {
   document.body.classList.remove('sidebar-open');
   const version = String(state.overview?.system?.version || state.system?.version || '');
-  const notes = RELEASE_NOTES[version] || ['界面与日志显示优化。'];
-  if (RELEASE_NOTES[version]) {
-    markReleaseSeen(version);
-    updateReleaseBadge(version);
-  }
+  const update = state.update || {};
+  const updateAvailable = update.updateAvailable === true;
+  const latestVersion = String(update.latestVersion || '');
+  const latestLabel = latestVersion || (update.error ? '暂时无法检查' : version || '未知');
+  const remoteNotes = Array.isArray(update.notes) ? update.notes.filter(Boolean) : [];
+  const notes = updateAvailable
+    ? (remoteNotes.length > 0 ? remoteNotes : ['有新版本可用，请前往 GitHub 查看更新内容。'])
+    : (RELEASE_NOTES[version] || ['界面与日志显示优化。']);
+  const updateHeading = updateAvailable
+    ? `新版本 ${latestVersion} 更新内容`
+    : '本次版本更新';
   createDialog({
     className: 'modal about-modal',
     html: `
@@ -8820,11 +8840,18 @@ function openAbout() {
           <div class="about-hero-copy">
             <strong>SmartPan</strong>
             <span>当前版本 ${esc(version || '未知')}</span>
+            <span class="about-latest-line">最新版本 ${esc(latestLabel)}${updateAvailable ? ' <b class="about-new-badge">NEW</b>' : ''}</span>
           </div>
           <span class="about-channel">多云盘 · STRM · EMBY</span>
         </div>
+        ${updateAvailable ? `
+          <div class="about-update-alert">
+            ${icon('download')}
+            <div>发现新版本 <strong>${esc(latestVersion)}</strong>${update.releaseUrl ? `，<a href="${esc(update.releaseUrl)}" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a>` : ''}</div>
+          </div>
+        ` : ''}
         <div class="about-section">
-          <h3>本次版本更新</h3>
+          <h3>${esc(updateHeading)}</h3>
           <ul class="about-notes">
             ${notes.map((note) => `<li>${icon('check')}<span>${esc(note)}</span></li>`).join('')}
           </ul>

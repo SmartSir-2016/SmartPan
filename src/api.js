@@ -34,6 +34,7 @@ import {
   panOptionsForAccount,
 } from './providers.js';
 import { runtimeInfo } from './config.js';
+import { checkForUpdate } from './update.js';
 import { AV_PREFIXES, normalizeAvPrefixes } from './av-prefixes.js';
 import {
   DEFAULT_EXTENSIONS,
@@ -3299,6 +3300,11 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
     }
     if (pathname === '/api/system' && method === 'GET') {
       await handleSystem(req, res);
+      return;
+    }
+    if (pathname === '/api/update' && method === 'GET') {
+      const update = await checkForUpdate({ currentVersion: config.version });
+      sendJson(res, 200, update);
       return;
     }
     if (pathname === '/api/logs' && method === 'GET') {

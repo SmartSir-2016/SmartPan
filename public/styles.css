@@ -5726,6 +5726,54 @@ dialog.modal[open] {
   font-size: 12px;
 }
 
+.about-hero-copy .about-latest-line {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: #5f7467;
+}
+
+.about-new-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  color: #8a641d;
+  border: 1px solid #efdcb4;
+  border-radius: 999px;
+  background: #fbf4e3;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.about-update-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  color: #7a591c;
+  border: 1px solid #efdcb4;
+  border-radius: 12px;
+  background: #fff8e8;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.about-update-alert > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+}
+
+.about-update-alert a {
+  color: #7a591c;
+  font-weight: 650;
+  text-decoration: underline;
+}
+
 .about-channel {
   align-self: flex-start;
   padding: 5px 8px;
