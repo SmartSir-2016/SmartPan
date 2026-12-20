@@ -369,9 +369,47 @@ svg {
   letter-spacing: 0.2px;
 }
 
-.sidebar-meta b {
+.sidebar-version-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.sidebar-version-button:hover {
+  color: #66766c;
+}
+
+.sidebar-version-button:hover b {
+  color: var(--brand);
+}
+
+.sidebar-version-button b {
   color: #7e8c83;
   font-weight: 650;
+}
+
+.sidebar-update-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  color: #8a641d;
+  border: 1px solid #efdcb4;
+  border-radius: 999px;
+  background: #fbf4e3;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.sidebar-update-badge[hidden] {
+  display: none;
 }
 
 .meta-sep {
@@ -5735,6 +5773,43 @@ dialog.modal[open] {
   height: 15px;
   margin-top: 3px;
   color: var(--brand);
+}
+
+.about-project {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 14px;
+  color: var(--muted);
+  border-top: 1px solid #edf3ee;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.about-project > span {
+  flex: none;
+}
+
+.about-project a {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  color: var(--brand);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.about-project a:hover {
+  text-decoration: underline;
+}
+
+.about-project svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
 }
 
 .about-foot {

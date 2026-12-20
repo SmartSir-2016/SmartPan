@@ -271,7 +271,19 @@ const LOGIN_BRAND_LOGO = `
   </svg>
 `;
 
+const PROJECT_URL = 'https://github.com/SmartSir-2016/SmartPan';
+const RELEASE_SEEN_KEY = 'smartpan.seenReleaseVersion';
+
+// 每次发布新版本时，在这里按版本号补充「本次版本更新」内容。
 const RELEASE_NOTES = {
+  '1.0.0': [
+    '支持 115 网盘、123 云盘、光鸭云盘多账号管理',
+    '多网盘目录浏览、STRM 媒体库、WebDAV 共享、Emby 反代',
+    '支持跨盘复制和移动，目标暂支持 115 网盘',
+    '光鸭云盘支持非会员大文件播放客户端通道',
+    '目录整理、自动联动、海报墙、字幕和媒体库独立计划',
+    '支持 Docker 自托管部署',
+  ],
   '0.12.1': [
     '海报详情底部改为只显示文件夹路径，适用于电影、剧集和 JAV',
     '不再逐个列出 STRM 文件，避免剧集路径过长',
@@ -651,6 +663,28 @@ async function loadBrowse({ cid, stack, offset = 0 }) {
   }
 }
 
+function releaseIsSeen(version) {
+  try {
+    return localStorage.getItem(RELEASE_SEEN_KEY) === version;
+  } catch {
+    return false;
+  }
+}
+
+function markReleaseSeen(version) {
+  try {
+    if (version) localStorage.setItem(RELEASE_SEEN_KEY, version);
+  } catch {
+    // 浏览器禁止本地存储时，仍然可以查看关于弹窗。
+  }
+}
+
+function updateReleaseBadge(version) {
+  const badge = $('#sidebar-update-badge');
+  if (!badge) return;
+  badge.hidden = !(version && Array.isArray(RELEASE_NOTES[version]) && !releaseIsSeen(version));
+}
+
 function updateChrome() {
   const overview = state.overview;
   const settings = state.settingsData?.settings;
@@ -659,7 +693,9 @@ function updateChrome() {
   const active = overview?.stats?.activeTasks || 0;
 
   $('#nav-library-count').textContent = String(libraries);
-  $('#sidebar-version').textContent = overview?.system?.version || state.system?.version || '0.1.0';
+  const version = overview?.system?.version || state.system?.version || '0.1.0';
+  $('#sidebar-version').textContent = version;
+  updateReleaseBadge(version);
 
   const avatar = initials(account.userName);
   $('#top-avatar').textContent = avatar;
@@ -8770,6 +8806,10 @@ function openAbout() {
   document.body.classList.remove('sidebar-open');
   const version = String(state.overview?.system?.version || state.system?.version || '');
   const notes = RELEASE_NOTES[version] || ['界面与日志显示优化。'];
+  if (RELEASE_NOTES[version]) {
+    markReleaseSeen(version);
+    updateReleaseBadge(version);
+  }
   createDialog({
     className: 'modal about-modal',
     html: `
@@ -8788,6 +8828,10 @@ function openAbout() {
           <ul class="about-notes">
             ${notes.map((note) => `<li>${icon('check')}<span>${esc(note)}</span></li>`).join('')}
           </ul>
+        </div>
+        <div class="about-project">
+          <span>项目地址</span>
+          <a href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer">${PROJECT_URL}${icon('external')}</a>
         </div>
         <p class="about-foot">把网盘变成 Emby 可以直接播放的 STRM 媒体库。</p>
       </div>
