@@ -1,0 +1,12 @@
+.git
+.gitignore
+.dev
+data
+strm
+mounts
+dist
+node_modules
+test
+.env
+*.log
+*.tar.gz

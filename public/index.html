@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f4f7f3" />
+    <meta name="description" content="SmartPan — 把 115 / 123 / 光鸭云盘变成 Emby 可以直接播放的 STRM 媒体库" />
+    <title>SmartPan · 多网盘 STRM 媒体库</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css?v=1.0.0" />
+  </head>
+  <body>
+    <div class="ambient ambient-a"></div>
+    <div class="ambient ambient-b"></div>
+
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-head">
+          <a class="brand" href="#/dashboard" aria-label="SmartPan 首页">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path d="M7.5 8.8A5 5 0 0 1 12.4 5h7.2a5 5 0 0 1 4.9 3.8l.1.6c.2.9 1 1.5 1.9 1.5h.6a3.5 3.5 0 0 1 3.4 4.3l-2 9.6a4.5 4.5 0 0 1-4.4 3.6H8.9a4.5 4.5 0 0 1-4.4-3.6L2.6 16.4A3.5 3.5 0 0 1 6 12.2h.4c.8 0 1.5-.5 1.7-1.2l-.6-2.2Z" fill="currentColor" opacity=".18"/>
+                <path d="M12.4 11.1a1.7 1.7 0 0 1 2.5-1.5l7.1 4.1a1.7 1.7 0 0 1 0 3l-7.1 4.1a1.7 1.7 0 0 1-2.5-1.5v-8.2Z" fill="currentColor"/>
+              </svg>
+            </span>
+            <span class="brand-text">
+              <strong>SmartPan</strong>
+              <span>多云盘 · STRM · EMBY</span>
+            </span>
+          </a>
+          <button class="icon-button sidebar-close" data-action="close-sidebar" aria-label="关闭菜单">
+            <span data-icon="x"></span>
+          </button>
+        </div>
+
+        <div class="nav-caption">工作台</div>
+        <nav class="nav" aria-label="主导航">
+          <a class="nav-item" href="#/dashboard" data-nav="dashboard">
+            <span class="nav-icon" data-icon="grid"></span>
+            <span>概览</span>
+          </a>
+          <a class="nav-item" href="#/libraries" data-nav="libraries">
+            <span class="nav-icon" data-icon="layers"></span>
+            <span>媒体库</span>
+            <span class="nav-count" id="nav-library-count">0</span>
+          </a>
+          <a class="nav-item" href="#/organize" data-nav="organize">
+            <span class="nav-icon" data-icon="sparkles"></span>
+            <span>目录整理</span>
+          </a>
+          <a class="nav-item" href="#/posters" data-nav="posters">
+            <span class="nav-icon" data-icon="image"></span>
+            <span>海报墙</span>
+          </a>
+          <a class="nav-item" href="#/automations" data-nav="automations">
+            <span class="nav-icon" data-icon="link"></span>
+            <span>自动联动</span>
+          </a>
+          <a class="nav-item" href="#/browse" data-nav="browse">
+            <span class="nav-icon" data-icon="folder"></span>
+            <span>云端文件</span>
+          </a>
+          <a class="nav-item" href="#/share" data-nav="share">
+            <span class="nav-icon" data-icon="share"></span>
+            <span>文件共享</span>
+          </a>
+        </nav>
+
+        <div class="nav-caption">系统</div>
+        <nav class="nav" aria-label="系统导航">
+          <a class="nav-item" href="#/logs" data-nav="logs">
+            <span class="nav-icon" data-icon="list"></span>
+            <span>运行日志</span>
+          </a>
+          <a class="nav-item" href="#/settings" data-nav="settings">
+            <span class="nav-icon" data-icon="settings"></span>
+            <span>设置</span>
+          </a>
+          <a class="nav-item" href="#" data-action="open-help">
+            <span class="nav-icon" data-icon="book"></span>
+            <span>使用文档</span>
+            <span class="nav-external" data-icon="arrowUpRight"></span>
+          </a>
+          <a class="nav-item" href="#" data-action="open-about">
+            <span class="nav-icon" data-icon="info"></span>
+            <span>关于</span>
+          </a>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="account-mini" id="sidebar-account">
+            <div class="account-avatar">SP</div>
+            <div class="account-copy">
+              <strong>正在连接</strong>
+              <span>网盘账号</span>
+            </div>
+            <span class="status-dot"></span>
+          </div>
+          <div class="sidebar-meta">
+            <span>SmartPan <b id="sidebar-version">0.1.0</b></span>
+            <span class="meta-sep"></span>
+            <span>Go beyond the cloud</span>
+          </div>
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <header class="topbar">
+          <button class="icon-button mobile-menu" data-action="open-sidebar" aria-label="打开菜单">
+            <span data-icon="menu"></span>
+          </button>
+          <div class="page-heading">
+            <span class="page-kicker" id="page-kicker">控制台</span>
+            <h1 id="page-title">概览</h1>
+          </div>
+          <div class="topbar-actions">
+            <a class="button ghost hide-sm" id="emby-link" href="#" target="_blank" rel="noreferrer">
+              <span data-icon="play"></span>
+              打开 Emby
+            </a>
+            <button class="avatar-button" data-action="go-settings" aria-label="打开设置">
+              <span id="top-avatar">SP</span>
+              <i class="presence" id="top-presence"></i>
+            </button>
+          </div>
+        </header>
+
+        <main class="view" id="view" tabindex="-1">
+          <div class="page-loading">
+            <div class="loading-mark"><span data-icon="loader"></span></div>
+            <p>正在准备你的媒体工作台…</p>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <nav class="mobile-nav" aria-label="移动端导航">
+      <a href="#/dashboard" data-nav="dashboard"><span data-icon="grid"></span><span>概览</span></a>
+      <a href="#/libraries" data-nav="libraries"><span data-icon="layers"></span><span>媒体库</span></a>
+      <a href="#/organize" data-nav="organize"><span data-icon="sparkles"></span><span>整理</span></a>
+      <a href="#/posters" data-nav="posters"><span data-icon="image"></span><span>海报</span></a>
+      <a href="#/automations" data-nav="automations"><span data-icon="link"></span><span>联动</span></a>
+      <a href="#/browse" data-nav="browse"><span data-icon="folder"></span><span>文件</span></a>
+      <a href="#/share" data-nav="share"><span data-icon="share"></span><span>共享</span></a>
+      <a href="#/logs" data-nav="logs"><span data-icon="list"></span><span>日志</span></a>
+      <a href="#/settings" data-nav="settings"><span data-icon="settings"></span><span>设置</span></a>
+    </nav>
+
+    <div class="toast-region" id="toast-region" aria-live="polite"></div>
+    <div id="modal-root"></div>
+
+    <script type="module" src="/app.js?v=1.0.0"></script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+{
+  "name": "smartpan",
+  "version": "1.0.0",
+  "private": true,
+  "description": "把 115 网盘变成 Emby 可以直接播放的 STRM 媒体库",
+  "type": "module",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test",
+    "check": "node --check src/server.js && node --check public/app.js"
+  },
+  "keywords": [
+    "115",
+    "strm",
+    "emby",
+    "docker",
+    "media"
+  ],
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "dependencies": {
+    "sharp": "^0.35.6"
+  }
+}

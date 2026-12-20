@@ -1,0 +1,17 @@
+# 本地挂载（FUSE）可选项
+#
+# 用法：
+#   docker-compose -f docker-compose.yml -f docker-compose.fuse.yml up -d --build
+#
+# 需要宿主机存在 /dev/fuse，并且 Docker 允许 SYS_ADMIN。
+# 不需要本地挂载时，只使用 docker-compose.yml 即可，WebDAV 不受影响。
+services:
+  smartpan:
+    devices:
+      - /dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    volumes:
+      - ./mounts:/app/mounts:rshared

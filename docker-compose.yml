@@ -1,0 +1,35 @@
+version: "3.8"
+
+services:
+  smartpan:
+    build:
+      context: .
+      args:
+        NODE_IMAGE: "${NODE_IMAGE:-node:22-alpine}"
+        NPM_REGISTRY: "${NPM_REGISTRY:-https://registry.npmmirror.com}"
+    image: smartpan:latest
+    container_name: smartpan
+    restart: unless-stopped
+    ports:
+      - "${SMARTPAN_PORT:-8080}:8080"
+      - "18096:18096"
+      - "${WEBDAV_PORT:-5211}:${WEBDAV_PORT:-5211}"
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      WEBDAV_PORT: "${WEBDAV_PORT:-5211}"
+      # 首次初始化的登录账号和密码；留空默认 smartpan / smartpan，之后以设置为准。
+      SMARTPAN_USERNAME: "${SMARTPAN_USERNAME:-}"
+      SMARTPAN_PASSWORD: "${SMARTPAN_PASSWORD:-}"
+      TRUST_PROXY: "true"
+    volumes:
+      - ./data:/data
+      - ./strm:/strm
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
