@@ -1,6 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Organizer, buildTargetName, parseAvCode, parseEpisodeInfo, parseMediaName, parseSeasonText, seasonFolderName, episodeFileName, planMovieVersionFiles } from '../src/organizer.js';
+import { Organizer, buildTargetName, parseAvCode, parseEpisodeInfo, parseMediaName, parseSeasonText, seasonFolderName, episodeFileName, planMovieVersionFiles, tmdbRequestJson } from '../src/organizer.js';
+
+function createTreePan(tree) {
+  let nextId = 900;
+  return {
+    async listAll(cid) {
+      return tree[String(cid)] || [];
+    },
+    async rename(id, name) {
+      for (const items of Object.values(tree)) {
+        const item = items.find((entry) => entry.id === String(id));
+        if (item) {
+          item.name = name;
+          return;
+        }
+      }
+    },
+    async mkdir(pid, name) {
+      const id = String(nextId);
+      nextId += 1;
+      tree[String(pid)].push({ id, name, isDir: true });
+      tree[id] = [];
+      return id;
+    },
+    async move(id, pid) {
+      for (const items of Object.values(tree)) {
+        const index = items.findIndex((entry) => entry.id === String(id));
+        if (index >= 0) {
+          const [item] = items.splice(index, 1);
+          tree[String(pid)].push(item);
+          return;
+        }
+      }
+    },
+  };
+}
 
 test('下载站前缀不会覆盖内置番号前缀，并支持自定义前缀', () => {
   assert.equal(parseAvCode('avfan09.com@1JUR-858_restored.mp4').code, 'JUR-858');
@@ -2348,6 +2383,159 @@ test('剧集使用 TMDB TV 接口识别规范和季文件夹', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('TMDB 请求遇到临时失败会自动重试', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response('{"status_message":"rate limited"}', {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ results: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    const result = await tmdbRequestJson({
+      tmdbApiBase: 'https://api.themoviedb.org',
+      tmdbRequestIntervalMs: 0,
+      tmdbProxyEnabled: false,
+    }, '/3/search/tv', { query: '走马上任' }, 5000);
+    assert.equal(calls, 2);
+    assert.deepEqual(result, { results: [] });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('指定电视剧时，01/02 集号前缀会整理成 Season 文件夹', async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return new Response(JSON.stringify({
+      results: [{ id: 275297, name: '走马上任', first_air_date: '2026-01-01' }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const tree = {
+    7: [{ id: '70', name: '走马上任', isDir: true }],
+    70: [
+      { id: '701', name: '01.1080p.HD国语中字无水印[最新电影www.dyg7.com].mkv', isDir: false },
+      { id: '702', name: '02.1080p.HD国语中字无水印[最新电影www.dyg7.com].mkv', isDir: false },
+      { id: '703', name: '03.1080p.HD国语中字无水印[最新电影www.dyg7.com].mkv', isDir: false },
+    ],
+  };
+  const pan = createTreePan(tree);
+  const store = {
+    settings: {
+      cookie: 'UID=1; CID=2; SEID=3',
+      requestIntervalMs: 0,
+      organizeIntervalMs: 0,
+      tmdbApiKey: 'test-key',
+      tmdbLanguage: 'zh-CN',
+      tmdbApiBase: 'https://api.themoviedb.org',
+      tmdbRequestIntervalMs: 0,
+      tmdbProxyEnabled: false,
+      aiBaseUrl: '',
+      aiModel: '',
+    },
+    state: { organizeTargets: [] },
+    mutate(fn) {
+      fn(this.state);
+    },
+    saveSoon() {},
+  };
+  try {
+    const organizer = new Organizer({
+      store,
+      config: { strmDir: '/tmp' },
+      logger: { info() {}, warn() {}, error() {} },
+      panFactory: () => pan,
+    });
+    const plan = await organizer.preview({ cid: '7', allowAI: false, mediaType: 'tv' });
+    assert.equal(plan.operations.length, 1);
+    const operation = plan.operations[0];
+    assert.equal(operation.kind, 'series');
+    assert.equal(operation.targetFolder, '走马上任 (2026) {tmdb-275297}');
+    assert.deepEqual(operation.episodes.map((episode) => episode.episode), [1, 2, 3]);
+    assert.ok(urls.some((url) => url.includes('/3/search/tv')));
+
+    const result = await organizer.apply({ planId: plan.id, ids: [operation.id] });
+    assert.equal(result.failed, 0);
+    assert.equal(result.success, 3);
+    assert.equal(tree['7'][0].name, '走马上任 (2026) {tmdb-275297}');
+    const season = tree['70'].find((entry) => entry.name === 'Season 01');
+    assert.ok(season);
+    assert.deepEqual(
+      tree[season.id].map((entry) => entry.name).sort(),
+      [
+        '走马上任 (2026) {tmdb-275297} S01E01.mkv',
+        '走马上任 (2026) {tmdb-275297} S01E02.mkv',
+        '走马上任 (2026) {tmdb-275297} S01E03.mkv',
+      ],
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('已误整理成多版本电影的剧集文件夹会恢复为 Season 结构', async () => {
+  const tree = {
+    7: [{ id: '70', name: '走马上任 (2026) {tmdb-275297}', isDir: true }],
+    70: [
+      { id: '701', name: '走马上任 (2026) {tmdb-275297} - 1080P.mkv', isDir: false },
+      { id: '702', name: '走马上任 (2026) {tmdb-275297} - 1080P (2).mkv', isDir: false },
+      { id: '703', name: '走马上任 (2026) {tmdb-275297} - 1080P (3).mkv', isDir: false },
+    ],
+  };
+  const pan = createTreePan(tree);
+  const store = {
+    settings: {
+      cookie: 'UID=1; CID=2; SEID=3',
+      requestIntervalMs: 0,
+      organizeIntervalMs: 0,
+      tmdbApiKey: '',
+      aiBaseUrl: '',
+      aiModel: '',
+    },
+    state: { organizeTargets: [] },
+    mutate(fn) {
+      fn(this.state);
+    },
+    saveSoon() {},
+  };
+  const organizer = new Organizer({
+    store,
+    config: { strmDir: '/tmp' },
+    logger: { info() {}, warn() {}, error() {} },
+    panFactory: () => pan,
+  });
+  const plan = await organizer.preview({ cid: '7', allowAI: false, mediaType: 'tv' });
+  assert.equal(plan.operations.length, 1);
+  const operation = plan.operations[0];
+  assert.equal(operation.kind, 'series');
+  assert.equal(operation.episodes.length, 3);
+  assert.deepEqual(operation.episodes.map((episode) => episode.episode), [1, 2, 3]);
+
+  const result = await organizer.apply({ planId: plan.id, ids: [operation.id] });
+  assert.equal(result.failed, 0);
+  const season = tree['70'].find((entry) => entry.name === 'Season 01');
+  assert.ok(season);
+  assert.equal(season.id, '900');
+  assert.deepEqual(
+    tree['900'].map((entry) => entry.name).sort(),
+    [
+      '走马上任 (2026) {tmdb-275297} S01E01.mkv',
+      '走马上任 (2026) {tmdb-275297} S01E02.mkv',
+      '走马上任 (2026) {tmdb-275297} S01E03.mkv',
+    ],
+  );
 });
 
 test('文件夹里的错误 TMDB ID 不会被盲目信任', async () => {

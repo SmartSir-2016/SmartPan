@@ -1,6 +1,6 @@
 {
   "name": "smartpan",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "把 115 网盘变成 Emby 可以直接播放的 STRM 媒体库",
   "type": "module",

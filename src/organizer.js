@@ -348,19 +348,35 @@ export function requestViaHttpProxy(url, settings, timeout = 20000, asJson = tru
 }
 
 export async function tmdbRequestJson(settings, pathname, params, timeout = 20000) {
-  await tmdbThrottle(settings.tmdbRequestIntervalMs);
   const base = new URL(settings.tmdbApiBase || 'https://api.themoviedb.org');
   const url = new URL(pathname, base.origin);
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
   }
-  if (settings.tmdbProxyEnabled && settings.tmdbProxyUrl) {
-    return requestViaHttpProxy(url, settings, timeout);
+  const retryable = (error) => {
+    const message = String(error?.message || '');
+    if (/HTTP 429|HTTP 5\d\d/.test(message)) return true;
+    if (/HTTP 4\d\d/.test(message)) return false;
+    return true;
+  };
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await tmdbThrottle(settings.tmdbRequestIntervalMs);
+    try {
+      if (settings.tmdbProxyEnabled && settings.tmdbProxyUrl) {
+        return await requestViaHttpProxy(url, settings, timeout);
+      }
+      return await fetchJson(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (error) {
+      lastError = error;
+      if (attempt >= 2 || !retryable(error)) throw error;
+      await sleep(500 * (attempt + 1));
+    }
   }
-  return fetchJson(url, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(timeout),
-  });
+  throw lastError;
 }
 
 function normalizeSpaces(value) {
@@ -569,6 +585,33 @@ export function episodeFileName(seriesFolder, season, episode, ext = '') {
   const seasonCode = String(normalizedSeason).padStart(2, '0');
   const episodeCode = String(Math.max(1, Number(episode) || 1)).padStart(2, '0');
   return `${seriesFolder} S${seasonCode}E${episodeCode}${ext}`;
+}
+
+function recoverVersionedEpisodeSequence(videos, folderName) {
+  if (!Array.isArray(videos) || videos.length < 2) return null;
+  const folder = String(folderName || '').trim();
+  if (!folder) return null;
+  const prefix = `${folder} - `;
+  const prefixLower = prefix.toLowerCase();
+  const entries = [];
+  let label = '';
+  for (const video of videos) {
+    const ext = path.extname(video.name || '');
+    const stem = path.basename(video.name || '', ext);
+    if (!stem.toLowerCase().startsWith(prefixLower)) return null;
+    const suffix = stem.slice(prefix.length).trim();
+    if (!suffix) return null;
+    const numbered = suffix.match(/^(.*?)\s*\((\d+)\)$/);
+    const base = (numbered ? numbered[1] : suffix).trim();
+    const index = numbered ? Number(numbered[2]) : 1;
+    if (!base || !Number.isInteger(index) || index < 1) return null;
+    if (!label) label = base.toLowerCase();
+    if (base.toLowerCase() !== label) return null;
+    entries.push({ video, index });
+  }
+  entries.sort((left, right) => left.index - right.index);
+  if (entries.some((entry, index) => entry.index !== index + 1)) return null;
+  return entries;
 }
 
 function isVersionedEpisodeName(name, targetStem) {
@@ -1025,6 +1068,7 @@ async function tmdbSearch({ title, year, apiKey, settings }) {
   };
   if (year) params.year = String(year);
   let value = null;
+  let failed = false;
   try {
     let data = await tmdbRequestJson(settings, '/3/search/movie', params);
     let result = await pickTmdbResultWithAlternatives(data?.results, {
@@ -1056,9 +1100,14 @@ async function tmdbSearch({ title, year, apiKey, settings }) {
       };
     }
   } catch {
+    failed = true;
     value = null;
   }
-  tmdbCache.set(key, { value, expiresAt: Date.now() + tmdbCacheTtl(value) });
+  if (!failed || value) {
+    tmdbCache.set(key, { value, expiresAt: Date.now() + tmdbCacheTtl(value) });
+  } else {
+    tmdbCache.delete(key);
+  }
   return value;
 }
 
@@ -1103,6 +1152,7 @@ async function tmdbSearchTv({ title, year, apiKey, settings }) {
   };
   if (year) params.first_air_date_year = String(year);
   let value = null;
+  let failed = false;
   try {
     let data = await tmdbRequestJson(settings, '/3/search/tv', params);
     let result = await pickTmdbResultWithAlternatives(data?.results, {
@@ -1133,9 +1183,14 @@ async function tmdbSearchTv({ title, year, apiKey, settings }) {
       };
     }
   } catch {
+    failed = true;
     value = null;
   }
-  tmdbCache.set(key, { value, expiresAt: Date.now() + tmdbCacheTtl(value) });
+  if (!failed || value) {
+    tmdbCache.set(key, { value, expiresAt: Date.now() + tmdbCacheTtl(value) });
+  } else {
+    tmdbCache.delete(key);
+  }
   return value;
 }
 
@@ -2589,10 +2644,36 @@ export class Organizer {
       const videos = children.filter((item) => !item.isDir && this.isVideo(item.name));
       const subdirs = children.filter((item) => item.isDir);
       const seasonHere = parseSeasonText(folderName) !== null;
+      const numberedVideos = videos.filter((video) => /^\s*\d{1,3}(?=[.\s_-]|$)/.test(String(video.name || ''))).length;
       const loose = seasonHere
         || depth > 0
+        || force
+        || (videos.length > 1 && numberedVideos >= 2)
         || (parentNames.length === 0 && videos.length > 1 && /\{tmdb-\d+\}/i.test(folderName));
+      const recovered = depth === 0 && parentNames.length === 0 && force
+        ? recoverVersionedEpisodeSequence(videos, folderName)
+        : null;
+      const recoveredIds = new Set((recovered || []).map((entry) => String(entry.video.id)));
+      if (recovered) {
+        for (const { video, index } of recovered) {
+          const ext = path.extname(video.name);
+          episodes.push({
+            sourceId: video.id,
+            sourceName: video.name,
+            sourceParentCid: folderId,
+            sourceParentName: folderName,
+            sourceStem: path.basename(video.name, ext),
+            ext,
+            season: 1,
+            episode: index,
+            explicitSeason: false,
+            size: video.size || 0,
+            sha1: video.sha1 || '',
+          });
+        }
+      }
       for (const video of videos) {
+        if (recoveredIds.has(String(video.id))) continue;
         const info = parseEpisodeInfo(video.name, [...parentNames, folderName], { loose });
         if (!info) continue;
         const ext = path.extname(video.name);
@@ -3151,7 +3232,7 @@ export class Organizer {
         });
         continue;
       }
-      const seriesEpisodes = await this.collectSeriesEpisodes(dir, listFolder);
+      const seriesEpisodes = await this.collectSeriesEpisodes(dir, listFolder, { force: forceTv });
       if (seriesEpisodes && !forceMovie) {
         const canonical = canonicalTargetName(dir.name);
         const result = canonical
@@ -3420,6 +3501,22 @@ export class Organizer {
           title: result.title,
           year: result.year,
           tmdbId: result.tmdbId,
+        });
+        continue;
+      }
+
+      if (forceTv) {
+        const canonical = canonicalTargetName(dir.name);
+        skipped.push({
+          name: dir.name,
+          kind: 'folder',
+          sourceId: dir.id,
+          reason: '已选择电视剧，但无法从文件名解析季集号，已跳过',
+          manual: true,
+          mediaType: 'tv',
+          parsedTitle: canonical?.title || '',
+          parsedYear: canonical?.year || null,
+          parsedTmdbId: canonical?.tmdbId || '',
         });
         continue;
       }
