@@ -1541,6 +1541,9 @@ COMPOSE_DOCKER_CLI_BUILD=0 DOCKER_BUILDKIT=0 docker-compose build --build-arg NP
 
 SmartPan 是个人自托管工具，与 115 网盘、Emby 官方无任何关联。请遵守 115 的服务条款和当地法律法规，仅管理你有权访问的内容。因使用本工具导致的账号限制、数据丢失或其他损失，由使用者自行承担。
 
+## 支持SmartPan
+<img src="./docs/donate.png" alt="SmartPan 赞赏码" width="350" />
+
 ## License
 
 [PolyForm Noncommercial License 1.0.0](./LICENSE)
@@ -1549,6 +1552,5 @@ SmartPan 采用 PolyForm Noncommercial License 1.0.0，仅限非商业用途。�
 
 第三方依赖（如 `sharp` 及其依赖）仍适用各自的许可证；本项目不重新授权这些第三方组件。
 
-## 支持SmartPan
-<img src="./docs/donate.png" alt="SmartPan 赞赏码" width="350" />
+
 
