@@ -62,5 +62,5 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: ${{ steps.namespace.outputs.value }}/smartpan
-          short-description: SmartPan — 多网盘 STRM 媒体库，115 / 123 / 光鸭云盘 → Emby
+          short-description: SmartPan — 多网盘 STRM 媒体库，115 / 123 / 光鸭云盘 →数据刮削（JAV）→Emby
           readme-filepath: ./.docker/README.md
