@@ -1549,16 +1549,6 @@ SmartPan 采用 PolyForm Noncommercial License 1.0.0，仅限非商业用途。�
 
 第三方依赖（如 `sharp` 及其依赖）仍适用各自的许可证；本项目不重新授权这些第三方组件。
 
-## 支持
+## 支持SmartPan
+<img src="./docs/donate.png" alt="SmartPan 赞赏码" width="240" />
 
-<table>
-  <tr>
-    <td>
-      <h3>支持 SmartPan</h3>
-      <p>如果这个项目对你有帮助，欢迎点右上角 <a href="https://github.com/SmartSir-2016/SmartPan">Star</a>，也欢迎自愿赞赏。</p>
-      <p align="center">
-        <img src="./docs/donate.png" alt="SmartPan 赞赏码" width="240" />
-      </p>
-    </td>
-  </tr>
-</table>
