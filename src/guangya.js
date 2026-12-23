@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import { createReadStream, openAsBlob } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { AppError, isAbortError, upstreamError } from './errors.js';
 
 const ACCOUNT_BASE = 'https://account.guangyapan.com';
@@ -179,10 +182,11 @@ function assertAccountPayload(payload, response) {
   return payload;
 }
 
-function assertApiPayload(payload, response) {
+function assertApiPayload(payload, response, { acceptCodes = [] } = {}) {
   const code = Number(payload?.code ?? 0);
   const message = messageOf(payload);
-  if (!response.ok || code !== 0 || !isSuccessMessage(message)) {
+  const accepted = acceptCodes.includes(code) || (code === 0 && isSuccessMessage(message));
+  if (!response.ok || !accepted) {
     throw apiError(payload, response);
   }
   return payload;
@@ -195,6 +199,97 @@ function rootParentId(cid) {
 
 function resolveData(payload) {
   return payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+}
+
+async function fileMd5(filePath) {
+  const hash = crypto.createHash('md5');
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+function normalizeOssEndpoint(endpoint, bucket) {
+  let value = text(endpoint).trim();
+  if (!value) throw upstreamError('光鸭云盘上传地址为空');
+  if (!/^https?:\/\//i.test(value)) value = `https://${value}`;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw upstreamError('光鸭云盘上传地址无效');
+  }
+  const name = text(bucket).trim();
+  if (name && !url.host.toLowerCase().startsWith(`${name.toLowerCase()}.`)) {
+    url.host = `${name}.${url.host}`;
+  }
+  return url.origin;
+}
+
+function ossObjectUrl(endpoint, bucket, objectPath) {
+  const base = normalizeOssEndpoint(endpoint, bucket);
+  const object = text(objectPath).replace(/^\/+/, '');
+  const encoded = object.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+  return { base, object, url: `${base}/${encoded}` };
+}
+
+async function uploadOssObject({
+  endpoint,
+  bucket,
+  objectPath,
+  accessKeyId,
+  secretAccessKey,
+  sessionToken,
+  filePath,
+  size,
+  md5,
+  signal,
+  fetchImpl,
+  onProgress = null,
+}) {
+  const { base, object, url } = ossObjectUrl(endpoint, bucket, objectPath);
+  const date = new Date().toUTCString();
+  const contentType = 'application/octet-stream';
+  const contentMd5 = Buffer.from(String(md5), 'hex').toString('base64');
+  const ossHeaders = sessionToken ? { 'x-oss-security-token': String(sessionToken) } : {};
+  const canonicalizedHeaders = Object.entries(ossHeaders)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}:${String(value).trim()}\n`)
+    .join('');
+  const stringToSign = `PUT\n${contentMd5}\n${contentType}\n${date}\n${canonicalizedHeaders}/${bucket}/${object}`;
+  const signature = crypto.createHmac('sha1', secretAccessKey).update(stringToSign).digest('base64');
+  let body;
+  let duplex;
+  if (typeof onProgress === 'function') {
+    body = Readable.toWeb(Readable.from((async function* () {
+      let sent = 0;
+      for await (const chunk of createReadStream(filePath)) {
+        sent += chunk.length;
+        onProgress(sent);
+        yield chunk;
+      }
+    })()));
+    duplex = 'half';
+  } else {
+    body = await openAsBlob(filePath);
+  }
+  const response = await fetchImpl(url, {
+    method: 'PUT',
+    headers: {
+      Date: date,
+      'Content-Type': contentType,
+      'Content-MD5': contentMd5,
+      'Content-Length': String(size),
+      Authorization: `OSS ${accessKeyId}:${signature}`,
+      ...ossHeaders,
+    },
+    body,
+    ...(duplex ? { duplex } : {}),
+    signal: timeoutSignal(signal, 30 * 60 * 1000),
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw upstreamError(`光鸭云盘对象存储上传失败（HTTP ${response.status}）${body ? `：${body.slice(0, 200)}` : ''}`);
+  }
+  return base;
 }
 
 export class PanGuangyaClient {
@@ -572,6 +667,7 @@ export class PanGuangyaClient {
     signal,
     timeout = 30000,
     retryAuth = true,
+    acceptCodes = [],
   } = {}) {
     let lastError;
     const attempts = retryAuth ? 2 : 1;
@@ -603,7 +699,7 @@ export class PanGuangyaClient {
           lastError = apiError(payload, response);
           continue;
         }
-        return assertApiPayload(payload, response);
+        return assertApiPayload(payload, response, { acceptCodes });
       } catch (error) {
         if (isAbortError(error)) throw error;
         if (error?.name === 'TimeoutError') throw upstreamError('光鸭云盘请求超时，请稍后重试');
@@ -1065,6 +1161,98 @@ export class PanGuangyaClient {
       await sleep(300, signal);
     }
     throw upstreamError(`光鸭云盘任务超时（taskId=${taskId}）`);
+  }
+
+  async uploadFile(filePath, filename, targetCid, userId, { signal, size = 0, onProgress = null } = {}) {
+    const name = text(filename).trim();
+    if (!name) throw new AppError(400, '光鸭云盘上传缺少文件名', 'guangya_upload_invalid');
+    const statInfo = await stat(filePath);
+    const total = Math.max(0, Number(size) || Number(statInfo.size) || 0);
+    const md5 = await fileMd5(filePath);
+    const payload = await this.#apiRequest('/nd.bizuserres.s/v1/get_res_center_token', {
+      method: 'POST',
+      body: {
+        capacity: 2,
+        parentId: rootParentId(targetCid),
+        name,
+        res: { fileSize: total, md5 },
+      },
+      signal,
+      timeout: 60000,
+      acceptCodes: [156],
+    });
+    const data = resolveData(payload) || {};
+    const code = Number(payload?.code ?? 0);
+    const message = messageOf(payload);
+    const taskId = text(data.taskId ?? data.taskID);
+    const directFileId = text(data.fileId ?? data.fileID ?? data.file_id);
+    if (!taskId) {
+      if (directFileId) {
+        onProgress?.(total);
+        return { fileId: directFileId, pickCode: directFileId };
+      }
+      throw upstreamError('光鸭云盘上传初始化失败：没有返回 taskId');
+    }
+    const alreadyDone = code === 156 || /上传已完成|秒传成功|upload completed|already uploaded/i.test(message);
+    if (!alreadyDone) {
+      const credentials = data.creds && typeof data.creds === 'object' ? data.creds : {};
+      const accessKeyId = text(
+        data.accessKeyID
+        ?? data.accessKeyId
+        ?? credentials.accessKeyID
+        ?? credentials.accessKeyId,
+      );
+      const secretAccessKey = text(
+        data.secretAccessKey
+        ?? credentials.secretAccessKey,
+      );
+      const sessionToken = text(
+        data.sessionToken
+        ?? credentials.sessionToken,
+      );
+      const endpoint = text(data.endPoint ?? data.endpoint ?? data.fullEndPoint ?? data.fullEndpoint);
+      const bucket = text(data.bucketName ?? data.bucket);
+      const objectPath = text(data.objectPath ?? data.object);
+      if (!accessKeyId || !secretAccessKey || !endpoint || !bucket || !objectPath) {
+        throw upstreamError('光鸭云盘上传初始化失败：上传凭据不完整');
+      }
+      await uploadOssObject({
+        endpoint,
+        bucket,
+        objectPath,
+        accessKeyId,
+        secretAccessKey,
+        sessionToken,
+        filePath,
+        size: total,
+        md5,
+        signal,
+        fetchImpl: this.fetchImpl,
+        onProgress,
+      });
+    }
+    const fileId = await this.#waitUploadFile(taskId, { signal });
+    if (!fileId) throw upstreamError('光鸭云盘上传完成，但没有返回文件 ID');
+    onProgress?.(total);
+    return { fileId, pickCode: fileId };
+  }
+
+  async #waitUploadFile(taskId, { signal } = {}) {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const payload = await this.#apiRequest('/nd.bizuserres.s/v1/file/get_info_by_task_id', {
+        method: 'POST',
+        body: { taskId: String(taskId) },
+        signal,
+        timeout: 30000,
+        acceptCodes: [0, 145, 146, 147, 155, 163],
+      });
+      const data = resolveData(payload) || {};
+      const fileId = text(data.fileId ?? data.fileID ?? data.file_id);
+      if (fileId) return fileId;
+      await sleep(1000, signal);
+    }
+    throw upstreamError(`光鸭云盘上传任务超时（taskId=${taskId}）`);
   }
 
   async resolveDownload(fileId, { signal, force = false } = {}) {

@@ -26,7 +26,7 @@ function waitForJob(manager, id) {
   });
 }
 
-function createHarness(root) {
+function createHarness(root, { targetUploadFile = null } = {}) {
   const sourceCalls = { deleted: [], resolved: [] };
   const targetCalls = { mkdir: [], uploads: [] };
   const sourcePan = {
@@ -84,6 +84,9 @@ function createHarness(root) {
       return [];
     },
     async uploadFile(tempPath, name, parentCid, userId, options = {}) {
+      if (typeof targetUploadFile === 'function') {
+        return targetUploadFile(tempPath, name, parentCid, userId, options);
+      }
       const content = await fs.readFile(tempPath, 'utf8');
       targetCalls.uploads.push({ name, parentCid, userId, size: options.size, content });
       return { fileId: `target-${name}`, pickCode: `pc-${name}` };
@@ -93,6 +96,7 @@ function createHarness(root) {
     ['src', { id: 'src', provider: 'guangya', name: '光鸭', accessToken: 'web-token', connected: true }],
     ['dst', { id: 'dst', provider: '115', name: '115 主盘', cookie: 'UID=1', userId: '115-user', connected: true }],
     ['other', { id: 'other', provider: 'guangya', name: '另一个光鸭', accessToken: 'token', connected: true }],
+    ['target123', { id: 'target123', provider: '123', name: '123 目标盘', clientId: 'id', clientSecret: 'secret', connected: true }],
   ]);
   const store = {
     accounts: [...accounts.values()],
@@ -191,21 +195,150 @@ test('跨盘复制不会删除源文件', async () => {
   }
 });
 
-test('跨盘传输目前只接受 115 目标账号并拒绝同账号任务', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-transfer-validate-'));
+test('跨盘任务会实时更新下载进度和下载速度', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-transfer-download-progress-'));
+  const encoder = new TextEncoder();
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode('he'));
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      controller.enqueue(encoder.encode('llo'));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      controller.close();
+    },
+  }), {
+    status: 200,
+    headers: { 'Content-Length': '5' },
+  });
   try {
     const { manager } = createHarness(root);
-    assert.throws(
-      () => manager.create({
-        sourceAccountId: 'src',
-        targetAccountId: 'other',
-        sourceCid: 'src-root',
-        targetCid: '0',
-        ids: ['file-1'],
-        mode: 'copy',
-      }),
-      /只支持目标为 115 网盘/,
-    );
+    const created = manager.create({
+      sourceAccountId: 'src',
+      targetAccountId: 'dst',
+      sourceCid: 'src-root',
+      targetCid: '0',
+      ids: ['file-1'],
+      mode: 'copy',
+    });
+    const seen = [];
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const job = manager.get(created.id);
+      seen.push(job);
+      if (['done', 'failed'].includes(job.status)) break;
+    }
+    assert.equal(seen[seen.length - 1].status, 'done');
+    assert.ok(seen.some((job) => (
+      job.status === 'running'
+      && job.currentPhase === 'download'
+      && job.progress > 0
+      && job.progress < 50
+    )));
+    assert.ok(seen.some((job) => job.status === 'running' && job.downloadSpeed > 0));
+  } finally {
+    globalThis.fetch = realFetch;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('跨盘任务会实时更新大文件进度和上传速度', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-transfer-progress-'));
+  globalThis.fetch = async () => new Response('hello', {
+    status: 200,
+    headers: { 'Content-Length': '5' },
+  });
+  try {
+    const { manager } = createHarness(root, {
+      targetUploadFile: async (tempPath, name, parentCid, userId, options = {}) => {
+        options.onProgress?.(2);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        options.onProgress?.(4);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        options.onProgress?.(5);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return { fileId: 'slow-file', pickCode: 'slow-file' };
+      },
+    });
+    const created = manager.create({
+      sourceAccountId: 'src',
+      targetAccountId: 'dst',
+      sourceCid: 'src-root',
+      targetCid: '0',
+      ids: ['file-1'],
+      mode: 'copy',
+    });
+    const seen = [];
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const job = manager.get(created.id);
+      seen.push(job);
+      if (['done', 'failed'].includes(job.status)) break;
+    }
+    const finalJob = seen[seen.length - 1];
+    assert.equal(finalJob.status, 'done');
+    assert.ok(seen.some((job) => (
+      job.status === 'running'
+      && job.currentPhase === 'upload'
+      && job.progress > 0
+      && job.progress < 100
+    )));
+    assert.ok(seen.some((job) => job.uploadSpeed > 0));
+    assert.equal(finalJob.progress, 100);
+    assert.equal(finalJob.transferredBytes, 5);
+  } finally {
+    globalThis.fetch = realFetch;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('跨盘传输支持 123 目标账号且不要求用户 ID', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-transfer-123-'));
+  globalThis.fetch = async () => new Response('hello', {
+    status: 200,
+    headers: { 'Content-Length': '5' },
+  });
+  try {
+    const { manager, targetCalls } = createHarness(root);
+    const created = manager.create({
+      sourceAccountId: 'src',
+      targetAccountId: 'target123',
+      sourceCid: 'src-root',
+      targetCid: '0',
+      ids: ['file-1'],
+      mode: 'copy',
+    });
+    assert.equal(created.targetProvider, '123');
+    const job = await waitForJob(manager, created.id);
+    assert.equal(job.status, 'done');
+    assert.equal(targetCalls.uploads.length, 1);
+    assert.equal(targetCalls.uploads[0].userId, '');
+  } finally {
+    globalThis.fetch = realFetch;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('跨盘传输支持 123/光鸭目标并拒绝同账号任务', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-transfer-validate-'));
+  globalThis.fetch = async () => new Response('hello', {
+    status: 200,
+    headers: { 'Content-Length': '5' },
+  });
+  try {
+    const { manager, targetCalls } = createHarness(root);
+    const created = manager.create({
+      sourceAccountId: 'src',
+      targetAccountId: 'other',
+      sourceCid: 'src-root',
+      targetCid: '0',
+      ids: ['file-1'],
+      mode: 'copy',
+    });
+    assert.equal(created.targetProvider, 'guangya');
+    const job = await waitForJob(manager, created.id);
+    assert.equal(job.status, 'done');
+    assert.equal(targetCalls.uploads.length, 1);
+    assert.equal(targetCalls.uploads[0].userId, '');
     assert.throws(
       () => manager.create({
         sourceAccountId: 'src',
@@ -218,6 +351,7 @@ test('跨盘传输目前只接受 115 目标账号并拒绝同账号任务', asy
       /同账号/,
     );
   } finally {
+    globalThis.fetch = realFetch;
     await fs.rm(root, { recursive: true, force: true });
   }
 });

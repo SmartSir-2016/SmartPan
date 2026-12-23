@@ -322,6 +322,59 @@ test('115 上传先初始化再上传到 OSS', async () => {
   }
 });
 
+test('115 上传进度模式会流式发送 multipart 并报告进度', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-upload-stream-test-'));
+  const filePath = path.join(root, 'hello.txt');
+  await fs.writeFile(filePath, 'hello');
+  const calls = [];
+  const progress = [];
+  const client = new Pan115Client({
+    cookie: 'UID=1; CID=2; SEID=3',
+    userAgent: UA,
+    writeIntervalMs: 0,
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), options });
+      if (String(url).includes('sampleinitupload.php')) {
+        return jsonResponse({
+          state: true,
+          host: 'https://oss.example.com',
+          object: 'obj-key',
+          accessid: 'access-id',
+          policy: 'policy-data',
+          signature: 'signature-data',
+          callback: 'callback-data',
+        });
+      }
+      const reader = options.body.getReader();
+      const chunks = [];
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        chunks.push(Buffer.from(part.value));
+      }
+      calls[calls.length - 1].sent = Buffer.concat(chunks);
+      return jsonResponse({ state: true, data: { file_id: '123', pick_code: 'pc' } });
+    },
+  });
+  try {
+    const result = await client.uploadFile(filePath, 'hello.txt', '789', '10001', {
+      size: 5,
+      onProgress: (bytes) => progress.push(bytes),
+    });
+    assert.deepEqual(result, { fileId: '123', pickCode: 'pc' });
+    const upload = calls[1];
+    assert.equal(upload.url, 'https://oss.example.com');
+    assert.match(upload.options.headers['Content-Type'], /^multipart\/form-data; boundary=----SmartPan/);
+    assert.equal(Number(upload.options.headers['Content-Length']), upload.sent.length);
+    assert.match(upload.sent.toString(), /name="key"\r\n\r\nobj-key\r\n/);
+    assert.match(upload.sent.toString(), /name="callback"\r\n\r\ncallback-data\r\n/);
+    assert.match(upload.sent.toString(), /hello\r\n--/);
+    assert.equal(progress.at(-1), 5);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('115 删除使用 rb/delete 和 fid 表单', async () => {
   const calls = [];
   const client = new Pan115Client({

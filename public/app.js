@@ -277,6 +277,12 @@ const PROJECT_URL = 'https://github.com/SmartSir-2016/SmartPan';
 
 // 当前版本的本地更新说明；有新版本时关于弹窗优先展示 GitHub Release 内容。
 const RELEASE_NOTES = {
+  '1.0.5': [
+    '115、123、光鸭云盘支持互相同步复制或移动文件和文件夹',
+    '新增 123 云盘和光鸭云盘的跨盘上传通道',
+    '跨盘目标账号选择不再限制为 115 网盘',
+    '跨盘任务实时显示大文件和大文件夹进度、当前文件进度以及下载/上传速度',
+  ],
   '1.0.4': [
     '修复电视剧使用 01/02 数字集号时未识别为剧集的问题',
     '修复电视剧被误整理为电影多版本、未创建 Season 文件夹的问题',
@@ -3312,12 +3318,12 @@ function openBrowseTransferModal(items, mode) {
   const sourceAccountId = browseAccountId();
   const targetAccounts = (state.accounts || []).filter((account) => (
     account.id === sourceAccountId
-    || (accountProviderOf(account) === '115' && account.connected)
+    || (account.connected && ['115', '123', 'guangya'].includes(accountProviderOf(account)))
   ));
   openFolderPicker({
     accountId: sourceAccountId,
     accountChoices: targetAccounts,
-    accountHint: '跨盘传输目前支持目标为 115 网盘；文件会经 SmartPan 中转。目标选当前账号时为网盘原生操作。',
+    accountHint: '跨盘传输支持 115 / 123 / 光鸭云盘；文件会经 SmartPan 中转。目标选当前账号时为网盘原生操作。',
     initialCid: current.cid,
     initialName: current.name,
     initialPath: current.path,
@@ -3340,8 +3346,8 @@ function openBrowseTransferModal(items, mode) {
         return;
       }
       const targetAccount = (state.accounts || []).find((account) => account.id === targetAccountId);
-      if (!targetAccount || accountProviderOf(targetAccount) !== '115') {
-        throw new Error('跨盘传输目前只支持目标为 115 网盘');
+      if (!targetAccount || !['115', '123', 'guangya'].includes(accountProviderOf(targetAccount))) {
+        throw new Error('跨盘传输暂不支持该目标网盘');
       }
       const result = await api('/api/transfers', {
         method: 'POST',
@@ -3377,7 +3383,7 @@ function openTransferJobsModal(focusJobId = '') {
         </div>
       </div>
       <div class="modal-foot">
-        <span class="foot-note">目标暂时只支持 115 网盘；“移动”会在目标上传成功后删除源文件。</span>
+        <span class="foot-note">支持 115、123 和光鸭云盘之间互相传输；“移动”会在目标上传成功后删除源文件。</span>
         <button class="button" type="button" data-action="close-modal">关闭</button>
       </div>
     `,
@@ -3398,12 +3404,18 @@ function openTransferJobsModal(focusJobId = '') {
 
   const render = (jobs) => {
     if (!Array.isArray(jobs) || jobs.length === 0) {
-      list.innerHTML = `<div class="proxy-empty">${icon('link')}<span>还没有跨盘传输任务。在文件列表选择文件后点击“移动”或“复制”，再选择一个 115 网盘目标即可。</span></div>`;
+      list.innerHTML = `<div class="proxy-empty">${icon('link')}<span>还没有跨盘传输任务。在文件列表选择文件后点击“移动”或“复制”，再选择一个 115、123 或光鸭云盘目标即可。</span></div>`;
       return;
     }
     list.innerHTML = jobs.map((job) => {
       const modeText = job.mode === 'move' ? '移动' : '复制';
       const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      const speedText = Number(job.speed) > 0
+        ? `${job.currentPhase === 'upload' ? '上传' : '下载'} ${fmtBytes(job.speed)}/s`
+        : '';
+      const currentBytesText = Number(job.currentSize) > 0
+        ? `${job.currentPhase === 'upload' ? '上传' : '下载'} ${fmtBytes(job.currentBytes || 0)} / ${fmtBytes(job.currentSize)}`
+        : '';
       return `
         <div class="transfer-job ${focusJobId && job.id === focusJobId ? 'is-focus' : ''}" data-status="${esc(job.status)}">
           <div class="transfer-job-head">
@@ -3416,10 +3428,11 @@ function openTransferJobsModal(focusJobId = '') {
           <div class="account-meta">
             <span>${esc(job.phase || '')}</span>
             ${job.totalFiles > 0 ? `<span>${job.processedFiles || 0}/${job.totalFiles} 个文件</span>` : ''}
-            ${job.totalBytes > 0 ? `<span>${fmtBytes(job.processedBytes || 0)} / ${fmtBytes(job.totalBytes)}</span>` : ''}
+            ${job.totalBytes > 0 ? `<span>${fmtBytes(job.transferredBytes ?? job.processedBytes ?? 0)} / ${fmtBytes(job.totalBytes)}</span>` : ''}
+            ${speedText ? `<span class="transfer-job-speed">${esc(speedText)}</span>` : ''}
             ${job.startedAt ? `<span>开始于 ${timeAgo(job.startedAt)}</span>` : ''}
           </div>
-          ${job.current ? `<div class="transfer-job-current">${esc(job.current)}</div>` : ''}
+          ${job.current ? `<div class="transfer-job-current">${esc(job.current)}${currentBytesText ? `<span class="transfer-job-current-bytes">${esc(currentBytesText)}</span>` : ''}</div>` : ''}
           ${job.error ? `<div class="transfer-job-error">${esc(job.error)}</div>` : ''}
         </div>
       `;

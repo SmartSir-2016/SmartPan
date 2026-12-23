@@ -1,5 +1,7 @@
 import { AppError, upstreamError } from './errors.js';
-import { openAsBlob } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createReadStream, openAsBlob } from 'node:fs';
+import { Readable } from 'node:stream';
 import { encode, decode } from './m115.js';
 
 const API = {
@@ -785,7 +787,7 @@ export class Pan115Client {
     };
   }
 
-  async uploadFile(filePath, filename, targetCid, userId, { signal, size = 0 } = {}) {
+  async uploadFile(filePath, filename, targetCid, userId, { signal, size = 0, onProgress = null } = {}) {
     if (!this.cookie) throw new AppError(401, '请先连接 115 网盘', 'pan_not_connected');
     if (!userId) throw new AppError(400, '缺少 115 用户 ID，请重新连接账号后再试');
     await this.ensureUserAgent();
@@ -809,22 +811,68 @@ export class Pan115Client {
     if (!uploadInfo?.host || !uploadInfo?.object || !uploadInfo?.accessid || !uploadInfo?.policy || !uploadInfo?.signature) {
       throw upstreamError('115 上传初始化失败：返回数据不完整');
     }
-    const form = new FormData();
-    form.append('key', String(uploadInfo.object));
-    form.append('policy', String(uploadInfo.policy));
-    form.append('OSSAccessKeyId', String(uploadInfo.accessid));
-    form.append('signature', String(uploadInfo.signature));
-    form.append('success_action_status', '200');
-    if (uploadInfo.callback) form.append('callback', String(uploadInfo.callback));
-    const blob = await openAsBlob(filePath);
-    form.append('file', blob, String(filename));
-    const response = await this.fetchImpl(uploadInfo.host, {
-      method: 'POST',
-      body: form,
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(30 * 60 * 1000)])
-        : AbortSignal.timeout(30 * 60 * 1000),
-    });
+    let response;
+    if (typeof onProgress === 'function') {
+      const boundary = `----SmartPan${randomBytes(12).toString('hex')}`;
+      const fields = [
+        ['key', String(uploadInfo.object)],
+        ['policy', String(uploadInfo.policy)],
+        ['OSSAccessKeyId', String(uploadInfo.accessid)],
+        ['signature', String(uploadInfo.signature)],
+        ['success_action_status', '200'],
+      ];
+      if (uploadInfo.callback) fields.push(['callback', String(uploadInfo.callback)]);
+      const safeName = String(filename).replace(/[\r\n"]/g, '_');
+      const head = Buffer.from(
+        fields
+          .map(([key, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`)
+          .join('')
+        + `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeName}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+        'utf8',
+      );
+      const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+      const declaredSize = Math.max(0, Number(size) || 0);
+      const totalLength = head.length + declaredSize + tail.length;
+      const bodyStream = Readable.from((async function* () {
+        yield head;
+        let sent = 0;
+        for await (const chunk of createReadStream(filePath)) {
+          sent += chunk.length;
+          onProgress(sent);
+          yield chunk;
+        }
+        yield tail;
+      })());
+      response = await this.fetchImpl(uploadInfo.host, {
+        method: 'POST',
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': String(totalLength),
+        },
+        body: Readable.toWeb(bodyStream),
+        duplex: 'half',
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(30 * 60 * 1000)])
+          : AbortSignal.timeout(30 * 60 * 1000),
+      });
+    } else {
+      const form = new FormData();
+      form.append('key', String(uploadInfo.object));
+      form.append('policy', String(uploadInfo.policy));
+      form.append('OSSAccessKeyId', String(uploadInfo.accessid));
+      form.append('signature', String(uploadInfo.signature));
+      form.append('success_action_status', '200');
+      if (uploadInfo.callback) form.append('callback', String(uploadInfo.callback));
+      const blob = await openAsBlob(filePath);
+      form.append('file', blob, String(filename));
+      response = await this.fetchImpl(uploadInfo.host, {
+        method: 'POST',
+        body: form,
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(30 * 60 * 1000)])
+          : AbortSignal.timeout(30 * 60 * 1000),
+      });
+    }
     const text = await response.text();
     let result = null;
     try {

@@ -7,7 +7,7 @@ SmartPan 是一个轻量、可自托管的媒体工作台：把 **115 / 123 / �
 ## Docker 镜像
 
 ```bash
-docker pull smartsir2016/smartpan:1.0.4
+docker pull smartsir2016/smartpan:1.0.5
 docker pull smartsir2016/smartpan:latest
 ```
 
@@ -17,7 +17,7 @@ docker pull smartsir2016/smartpan:latest
 
 - 支持 115、123、光鸭云盘多账号管理
 - 多网盘目录浏览、STRM 媒体库、WebDAV 共享、Emby 反代
-- 跨盘复制和移动，目标暂支持 115 网盘
+- 支持 115 / 123 / 光鸭云盘之间互相复制或移动文件和文件夹，实时显示进度与传输速度
 - 光鸭云盘非会员大文件播放客户端通道
 - 目录整理、自动联动、海报墙、字幕和媒体库独立计划
 - 支持 Docker 自托管部署

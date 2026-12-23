@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   GUANGYA_PLAY_CLIENT_ID,
@@ -430,4 +433,77 @@ test('网盘工厂和凭证保存支持光鸭云盘', () => {
   assert.equal(saved[0].accessToken, 'new-access');
   assert.equal(saved[0].refreshToken, 'new-refresh');
   assert.equal(saved[0].connected, true);
+});
+
+test('光鸭云盘跨盘上传会走对象存储并返回文件 ID', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-guangya-upload-'));
+  const filePath = path.join(root, 'demo.txt');
+  await fs.writeFile(filePath, 'hello');
+  let put = null;
+  let taskCalls = 0;
+  const progress = [];
+  try {
+    const client = new PanGuangyaClient({
+      accessToken: 'web-token',
+      fetchImpl: async (url, options = {}) => {
+        const target = String(url);
+        if (target.endsWith('/nd.bizuserres.s/v1/get_res_center_token')) {
+          const body = JSON.parse(String(options.body || '{}'));
+          assert.equal(body.capacity, 2);
+          assert.equal(body.parentId, 'parent-1');
+          assert.equal(body.name, 'demo.txt');
+          assert.equal(body.res.fileSize, 5);
+          assert.match(body.res.md5, /^[a-f0-9]{32}$/);
+          return jsonResponse({
+            code: 0,
+            msg: 'success',
+            data: {
+              taskId: 'task-1',
+              creds: {
+                accessKeyID: 'ak-1',
+                secretAccessKey: 'sk-1',
+                sessionToken: 'sts-1',
+              },
+              endPoint: 'oss-cn.example.com',
+              bucketName: 'gy-bucket',
+              objectPath: 'users/1/demo.txt',
+            },
+          });
+        }
+        if (target === 'https://gy-bucket.oss-cn.example.com/users/1/demo.txt') {
+          put = { url: target, method: options.method, headers: options.headers };
+          assert.equal(options.method, 'PUT');
+          assert.equal(options.headers.Authorization.startsWith('OSS ak-1:'), true);
+          assert.equal(options.headers['x-oss-security-token'], 'sts-1');
+          assert.equal(options.headers['Content-MD5'], 'XUFAKrxLKna5cZ2REBfFkg==');
+          assert.ok(options.body instanceof ReadableStream);
+          const reader = options.body.getReader();
+          const chunks = [];
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            chunks.push(Buffer.from(part.value));
+          }
+          assert.equal(Buffer.concat(chunks).toString(), 'hello');
+          return new Response('', { status: 200 });
+        }
+        if (target.endsWith('/nd.bizuserres.s/v1/file/get_info_by_task_id')) {
+          taskCalls += 1;
+          assert.equal(JSON.parse(String(options.body || '{}')).taskId, 'task-1');
+          return jsonResponse({ code: 0, msg: 'success', data: { fileId: 'gy-file-1' } });
+        }
+        throw new Error(`unexpected request ${target}`);
+      },
+    });
+    const result = await client.uploadFile(filePath, 'demo.txt', 'parent-1', '', {
+      size: 5,
+      onProgress: (bytes) => progress.push(bytes),
+    });
+    assert.deepEqual(result, { fileId: 'gy-file-1', pickCode: 'gy-file-1' });
+    assert.ok(put);
+    assert.equal(taskCalls, 1);
+    assert.equal(progress.at(-1), 5);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

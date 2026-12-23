@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { createReadStream, openAsBlob } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { AppError, isAbortError, upstreamError } from './errors.js';
 
 const API_BASE = 'https://open-api.123pan.com';
@@ -62,6 +64,21 @@ function numericId(value) {
   return string;
 }
 
+async function fileMd5(filePath) {
+  const hash = createHash('md5');
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+function pickUploadServer(servers) {
+  const list = Array.isArray(servers) ? servers : [];
+  for (const entry of list) {
+    const value = typeof entry === 'string' ? entry : text(entry?.url || entry?.server || entry?.host);
+    if (value.trim()) return value.trim();
+  }
+  return '';
+}
+
 function parseTime(value) {
   if (!value) return null;
   if (typeof value === 'number' || /^\d+$/.test(String(value))) {
@@ -95,8 +112,7 @@ function timeoutSignal(signal, timeoutMs) {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-function errorFromPayload(payload, status = 502) {
-  const code = Number(payload?.code ?? 0);
+function errorFromPayload(payload, status = 502) {  const code = Number(payload?.code ?? 0);
   const message = text(payload?.message || payload?.msg || payload?.error || payload?.error_msg);
   if (code === 401 || status === 401) {
     return new AppError(401, message || '123 云盘登录状态已失效，请检查 Client ID / Client Secret', 'pan123_unauthorized');
@@ -538,8 +554,124 @@ export class Pan123Client {
     return true;
   }
 
-  async resolveDownload(pickCode, { signal, force = false } = {}) {
-    if (!pickCode) throw new AppError(400, '缺少 123 云盘文件 ID');
+  async uploadFile(filePath, filename, targetCid, userId, { signal, size = 0, onProgress = null } = {}) {
+    const name = text(filename).trim();
+    if (!name) throw new AppError(400, '123 云盘上传缺少文件名', 'pan123_upload_invalid');
+    const statInfo = await stat(filePath);
+    const total = Math.max(0, Number(size) || Number(statInfo.size) || 0);
+    const md5 = await fileMd5(filePath);
+    await waitForRequestSlot(this.writeIntervalMs, signal);
+    const created = await this.#apiRequest('/upload/v2/file/create', {
+      method: 'POST',
+      body: {
+        parentFileID: numericId(targetCid),
+        filename: name,
+        etag: md5,
+        size: total,
+      },
+      signal,
+      timeout: 60000,
+    });
+    const createdFileId = text(created?.fileID ?? created?.fileId);
+    if (created?.reuse === true) {
+      if (!createdFileId) throw upstreamError('123 云盘秒传成功，但没有返回文件 ID');
+      onProgress?.(total);
+      return { fileId: createdFileId, pickCode: createdFileId };
+    }
+    const preuploadID = text(created?.preuploadID ?? created?.preuploadId);
+    if (!preuploadID) {
+      if (createdFileId) {
+        onProgress?.(total);
+        return { fileId: createdFileId, pickCode: createdFileId };
+      }
+      throw upstreamError('123 云盘上传初始化失败：没有返回上传任务 ID');
+    }
+    let server = pickUploadServer(created?.servers);
+    if (!server) {
+      const domains = await this.#apiRequest('/upload/v2/file/domain', { signal, timeout: 60000 });
+      server = pickUploadServer(Array.isArray(domains) ? domains : (domains?.servers || domains?.domains || []));
+    }
+    if (!server) throw upstreamError('123 云盘上传初始化失败：没有返回上传服务器');
+    let uploadUrl;
+    try {
+      uploadUrl = new URL('/upload/v2/file/slice', new URL(server).origin).toString();
+    } catch {
+      throw upstreamError('123 云盘上传服务器地址无效');
+    }
+    const sliceSize = Number(created?.sliceSize) > 0 ? Number(created.sliceSize) : 10 * 1024 * 1024;
+    const blob = await openAsBlob(filePath);
+    let offset = 0;
+    let sliceNo = 1;
+    while (offset < total) {
+      const length = Math.min(sliceSize, total - offset);
+      const buffer = Buffer.from(await blob.slice(offset, offset + length).arrayBuffer());
+      const sliceMD5 = createHash('md5').update(buffer).digest('hex');
+      let lastError = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const token = await this.ensureAccessToken({ force: attempt > 0 });
+          const form = new FormData();
+          form.append('preuploadID', preuploadID);
+          form.append('sliceNo', String(sliceNo));
+          form.append('sliceMD5', sliceMD5);
+          form.append('slice', new Blob([buffer]), name);
+          const response = await this.fetchImpl(uploadUrl, {
+            method: 'POST',
+            headers: {
+              Platform: 'open_platform',
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json',
+              'User-Agent': this.userAgent,
+            },
+            body: form,
+            signal: timeoutSignal(signal, 30 * 60 * 1000),
+          });
+          const raw = await response.text();
+          let payload = {};
+          try {
+            payload = raw ? JSON.parse(raw) : {};
+          } catch {
+            throw upstreamError('123 云盘分片上传返回了无法解析的数据');
+          }
+          if (response.status === 401 && attempt === 0) {
+            this.#invalidateToken();
+            lastError = errorFromPayload(payload, response.status);
+            continue;
+          }
+          if (!response.ok || Number(payload?.code ?? 0) !== 0) {
+            throw errorFromPayload(payload, response.status);
+          }
+          lastError = null;
+          break;
+        } catch (error) {
+          if (isAbortError(error)) throw error;
+          if (error?.name === 'TimeoutError') throw upstreamError('123 云盘分片上传超时，请稍后重试');
+          if (error?.status === 401 && attempt === 0) {
+            this.#invalidateToken();
+            lastError = error;
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (lastError) throw lastError;
+      offset += length;
+      sliceNo += 1;
+      onProgress?.(offset);
+    }
+    const completed = await this.#apiRequest('/upload/v2/file/upload_complete', {
+      method: 'POST',
+      body: { preuploadID },
+      signal,
+      timeout: 120000,
+    });
+    const fileId = text(completed?.fileID ?? completed?.fileId ?? createdFileId);
+    if (!fileId) throw upstreamError('123 云盘上传完成，但没有返回文件 ID');
+    onProgress?.(total);
+    return { fileId, pickCode: fileId };
+  }
+
+  async resolveDownload(pickCode, { signal, force = false } = {}) {    if (!pickCode) throw new AppError(400, '缺少 123 云盘文件 ID');
     const key = String(pickCode);
     const cached = this.downloadCache.get(key);
     if (!force && cached && cached.expiresAt > Date.now()) return cached.value;

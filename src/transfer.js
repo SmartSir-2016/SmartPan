@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { AppError, badRequest, notFound } from './errors.js';
 import {
@@ -73,8 +73,8 @@ export class TransferManager {
     if (!target) throw notFound('目标网盘账号不存在');
     if (!accountHasCredentials(source)) throw badRequest('源网盘账号尚未连接');
     if (!accountHasCredentials(target)) throw badRequest('目标网盘账号尚未连接');
-    if (accountProvider(target) !== '115') {
-      throw badRequest('跨盘传输目前只支持目标为 115 网盘；目标账号请选择 115 网盘');
+    if (!['115', '123', 'guangya'].includes(accountProvider(target))) {
+      throw badRequest('跨盘传输暂不支持该目标网盘');
     }
     const sourceCid = text(input.sourceCid ?? '0').trim() || '0';
     const targetCid = text(input.targetCid ?? '0').trim() || '0';
@@ -105,6 +105,13 @@ export class TransferManager {
       processedFiles: 0,
       totalBytes: 0,
       processedBytes: 0,
+      transferredBytes: 0,
+      currentBytes: 0,
+      currentSize: 0,
+      currentPhase: '',
+      speed: 0,
+      downloadSpeed: 0,
+      uploadSpeed: 0,
       error: '',
       createdAt: new Date().toISOString(),
       startedAt: null,
@@ -147,11 +154,18 @@ export class TransferManager {
   }
 
   view(job) {
+    const totalBytes = Math.max(0, Number(job.totalBytes) || 0);
+    const transferredBytes = Math.max(0, Math.min(
+      totalBytes || Infinity,
+      Math.round(Number(job.transferredBytes) || Number(job.processedBytes) || 0),
+    ));
     const progress = job.status === 'done'
       ? 100
-      : job.totalFiles > 0
-        ? Math.min(100, Math.round((job.processedFiles / job.totalFiles) * 100))
-        : 0;
+      : totalBytes > 0
+        ? Math.min(100, Math.round((transferredBytes / totalBytes) * 100))
+        : job.totalFiles > 0
+          ? Math.min(100, Math.round((job.processedFiles / job.totalFiles) * 100))
+          : 0;
     return {
       id: job.id,
       status: job.status,
@@ -172,6 +186,13 @@ export class TransferManager {
       processedFiles: job.processedFiles,
       totalBytes: job.totalBytes,
       processedBytes: job.processedBytes,
+      transferredBytes,
+      currentBytes: job.currentBytes || 0,
+      currentSize: job.currentSize || 0,
+      currentPhase: job.currentPhase || '',
+      speed: job.speed || 0,
+      downloadSpeed: job.downloadSpeed || 0,
+      uploadSpeed: job.uploadSpeed || 0,
       progress,
       error: job.error,
       createdAt: job.createdAt,
@@ -221,11 +242,14 @@ export class TransferManager {
       if (!target) throw new Error('目标网盘账号已被删除');
       if (!accountHasCredentials(source)) throw new Error('源网盘账号尚未连接');
       if (!accountHasCredentials(target)) throw new Error('目标网盘账号尚未连接');
-      if (accountProvider(target) !== '115') throw new Error('跨盘传输目前只支持目标为 115 网盘');
+      const targetProvider = accountProvider(target);
+      if (!['115', '123', 'guangya'].includes(targetProvider)) {
+        throw new Error('跨盘传输暂不支持该目标网盘');
+      }
       const sourcePan = this.panForAccount(source.id);
       const targetPan = this.panForAccount(target.id);
       let targetUserId = text(target.userId).trim();
-      if (!targetUserId) {
+      if (targetProvider === '115' && !targetUserId) {
         const detail = await targetPan.getAccountDetail();
         targetUserId = text(detail?.userId).trim();
         if (targetUserId) {
@@ -238,7 +262,9 @@ export class TransferManager {
           });
         }
       }
-      if (!targetUserId) throw new Error('目标 115 账号缺少用户 ID，请先刷新账号后再重试');
+      if (targetProvider === '115' && !targetUserId) {
+        throw new Error('目标 115 账号缺少用户 ID，请先刷新账号后再重试');
+      }
 
       job.status = 'running';
       job.startedAt = new Date().toISOString();
@@ -254,6 +280,7 @@ export class TransferManager {
         mode: job.mode,
         sourcePan,
         targetPan,
+        targetProvider,
         targetUserId,
         tempDir,
       };
@@ -274,6 +301,13 @@ export class TransferManager {
     job.status = 'done';
     job.phase = '完成';
     job.current = '';
+    job.currentBytes = 0;
+    job.currentSize = 0;
+    job.currentPhase = '';
+    job.speed = 0;
+    job.downloadSpeed = 0;
+    job.uploadSpeed = 0;
+    job.transferredBytes = job.totalBytes;
     job.finishedAt = new Date().toISOString();
     this.logger?.info?.(`跨盘${job.mode === 'move' ? '移动' : '复制'}完成：${job.sourceAccountName} → ${job.targetAccountName}，${job.processedFiles}/${job.totalFiles} 个文件`);
   }
@@ -351,36 +385,119 @@ export class TransferManager {
     }
   }
 
+  #startProgress(job, phase, size) {
+    const tracker = {
+      job,
+      phase,
+      size: Math.max(0, Number(size) || 0),
+      bytes: 0,
+      lastAt: Date.now(),
+      lastBytes: 0,
+      lastPublishAt: 0,
+      speed: 0,
+    };
+    job.currentPhase = phase;
+    job.currentSize = tracker.size;
+    job.currentBytes = 0;
+    job.speed = 0;
+    job.downloadSpeed = 0;
+    job.uploadSpeed = 0;
+    job.transferredBytes = this.#transferredBytes(job, tracker);
+    return tracker;
+  }
+
+  #updateProgress(tracker, bytes, { force = false } = {}) {
+    if (!tracker) return;
+    const value = Math.max(0, Number(bytes) || 0);
+    tracker.bytes = tracker.size > 0 ? Math.min(value, tracker.size) : value;
+    const now = Date.now();
+    if (!force && now - tracker.lastPublishAt < 200) return;
+    const elapsed = (now - tracker.lastAt) / 1000;
+    if (elapsed >= 0.2) {
+      const delta = Math.max(0, tracker.bytes - tracker.lastBytes);
+      const instant = delta / elapsed;
+      tracker.speed = tracker.speed > 0
+        ? tracker.speed * 0.65 + instant * 0.35
+        : instant;
+      tracker.lastAt = now;
+      tracker.lastBytes = tracker.bytes;
+    }
+    tracker.lastPublishAt = now;
+    const job = tracker.job;
+    job.currentPhase = tracker.phase;
+    job.currentSize = tracker.size;
+    job.currentBytes = tracker.bytes;
+    job.speed = Math.max(0, Math.round(tracker.speed));
+    if (tracker.phase === 'download') job.downloadSpeed = job.speed;
+    else job.uploadSpeed = job.speed;
+    job.transferredBytes = this.#transferredBytes(job, tracker);
+  }
+
+  #transferredBytes(job, tracker) {
+    const total = Math.max(0, Number(job.totalBytes) || 0);
+    const base = Math.max(0, Number(job.processedBytes) || 0);
+    const size = Math.max(0, Number(tracker?.size ?? job.currentSize) || 0);
+    const bytes = Math.max(0, Number(tracker?.bytes ?? job.currentBytes) || 0);
+    if (!size) return total > 0 ? Math.min(total, base) : base;
+    const ratio = Math.max(0, Math.min(1, bytes / size));
+    const phase = tracker?.phase || job.currentPhase;
+    const fraction = phase === 'upload' ? 0.5 + ratio * 0.5 : ratio * 0.5;
+    const value = base + size * fraction;
+    return total > 0 ? Math.min(total, value) : value;
+  }
+
+  #completeFileProgress(job, size) {
+    job.processedFiles += 1;
+    job.processedBytes += Math.max(0, Number(size) || 0);
+    job.currentBytes = 0;
+    job.currentSize = 0;
+    job.currentPhase = '';
+    job.speed = 0;
+    job.downloadSpeed = 0;
+    job.uploadSpeed = 0;
+    job.transferredBytes = Math.min(
+      Math.max(0, Number(job.totalBytes) || job.processedBytes),
+      job.processedBytes,
+    );
+  }
+
   async #transferFile(node, context, targetParentCid) {
     const { job } = context;
     job.current = node.relativePath;
     job.phase = '下载源文件';
     const tempPath = path.join(context.tempDir, `${crypto.randomBytes(8).toString('hex')}.part`);
+    const downloadTracker = this.#startProgress(job, 'download', node.size);
     try {
-      await this.#downloadToFile(node, context, tempPath);
+      await this.#downloadToFile(node, context, tempPath, downloadTracker);
       const stat = await fs.stat(tempPath);
       if (!stat.size) throw new Error(`源文件为空：${node.relativePath}`);
       if (stat.size > MAX_TRANSFER_BYTES) throw new Error(`文件超过 5GB，暂不支持跨盘传输：${node.relativePath}`);
-      job.phase = '上传到 115';
+      if (!downloadTracker.size) downloadTracker.size = stat.size;
+      this.#updateProgress(downloadTracker, stat.size, { force: true });
+      job.phase = `上传到 ${providerLabel(context.targetProvider)}`;
+      const uploadTracker = this.#startProgress(job, 'upload', stat.size);
       await context.targetPan.uploadFile(
         tempPath,
         node.name,
         String(targetParentCid),
-        context.targetUserId,
-        { size: stat.size },
+        context.targetProvider === '115' ? context.targetUserId : '',
+        {
+          size: stat.size,
+          onProgress: (bytes) => this.#updateProgress(uploadTracker, bytes),
+        },
       );
+      this.#updateProgress(uploadTracker, stat.size, { force: true });
       if (context.mode === 'move') {
         job.phase = '删除源文件';
         await context.sourcePan.delete([node.id]);
       }
-      job.processedFiles += 1;
-      job.processedBytes += stat.size;
+      this.#completeFileProgress(job, stat.size);
     } finally {
       await fs.unlink(tempPath).catch(() => {});
     }
   }
 
-  async #downloadToFile(node, context, tempPath) {
+  async #downloadToFile(node, context, tempPath, tracker = null) {
     let download = await context.sourcePan.resolveDownload(node.pickCode);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const headers = {
@@ -412,7 +529,19 @@ export class TransferManager {
         throw new Error(`文件超过 5GB，暂不支持跨盘传输：${node.relativePath}`);
       }
       if (!response.body) throw new Error(`源文件下载没有返回内容：${node.relativePath}`);
-      await pipeline(Readable.fromWeb(response.body), createWriteStream(tempPath));
+      if (tracker && !tracker.size && length > 0) {
+        tracker.size = length;
+        tracker.job.currentSize = length;
+      }
+      let received = 0;
+      const counter = new Transform({
+        transform: (chunk, encoding, callback) => {
+          received += chunk.length;
+          this.#updateProgress(tracker, received);
+          callback(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(response.body), counter, createWriteStream(tempPath));
       return;
     }
     throw new Error(`源文件下载失败：${node.relativePath}`);

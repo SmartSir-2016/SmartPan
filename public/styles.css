@@ -9554,12 +9554,27 @@ button.automation-flow-card {
   margin-top: 9px;
 }
 
+.transfer-job .account-space-track i {
+  transition: width 0.35s ease;
+}
+
 .transfer-job-current {
   margin-top: 7px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.55;
   word-break: break-all;
+}
+
+.transfer-job-speed {
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.transfer-job-current-bytes {
+  margin-left: 6px;
+  color: var(--muted-2);
+  white-space: nowrap;
 }
 
 .transfer-job-error {

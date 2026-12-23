@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { Pan123Client, normalize123Credentials } from '../src/pan123.js';
 import { createPanClient, panOptionsForAccount } from '../src/providers.js';
@@ -248,4 +251,68 @@ test('normalize123Credentials 规范化开放平台凭证', () => {
     normalize123Credentials({ clientID: ' id ', clientSecret: ' secret ', access_token: ' token ' }),
     { clientId: 'id', clientSecret: 'secret', accessToken: 'token' },
   );
+});
+
+test('123 云盘跨盘上传会分片上传并返回文件 ID', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-123-upload-'));
+  const filePath = path.join(root, 'upload.txt');
+  await fs.writeFile(filePath, '0123456789');
+  const slices = [];
+  const progress = [];
+  try {
+    const client = new Pan123Client({
+      accessToken: 'upload-token',
+      userAgent: 'TestAgent/1.0',
+      fetchImpl: async (url, options = {}) => {
+        const target = String(url);
+        if (target.endsWith('/upload/v2/file/create')) {
+          const body = JSON.parse(String(options.body || '{}'));
+          assert.equal(body.filename, '测试.txt');
+          assert.equal(body.size, 10);
+          assert.equal(body.parentFileID, 123);
+          assert.match(body.etag, /^[a-f0-9]{32}$/);
+          return jsonResponse({
+            code: 0,
+            message: 'success',
+            data: {
+              preuploadID: 'pre-1',
+              reuse: false,
+              sliceSize: 4,
+              servers: ['https://upload.123.example'],
+            },
+          });
+        }
+        if (target.endsWith('/upload/v2/file/slice')) {
+          const form = options.body;
+          assert.ok(form instanceof FormData);
+          assert.equal(form.get('preuploadID'), 'pre-1');
+          const slice = form.get('slice');
+          const content = Buffer.from(await slice.arrayBuffer()).toString();
+          slices.push({ no: Number(form.get('sliceNo')), content, md5: form.get('sliceMD5') });
+          return jsonResponse({ code: 0, message: 'success', data: {} });
+        }
+        if (target.endsWith('/upload/v2/file/upload_complete')) {
+          const body = JSON.parse(String(options.body || '{}'));
+          assert.equal(body.preuploadID, 'pre-1');
+          return jsonResponse({
+            code: 0,
+            message: 'success',
+            data: { completed: true, fileID: 98765 },
+          });
+        }
+        throw new Error(`unexpected request ${target}`);
+      },
+    });
+    const result = await client.uploadFile(filePath, '测试.txt', '123', '', {
+      size: 10,
+      onProgress: (bytes) => progress.push(bytes),
+    });
+    assert.deepEqual(result, { fileId: '98765', pickCode: '98765' });
+    assert.deepEqual(slices.map((item) => item.content), ['0123', '4567', '89']);
+    assert.ok(slices.every((item) => /^[a-f0-9]{32}$/.test(item.md5)));
+    assert.deepEqual(slices.map((item) => item.no), [1, 2, 3]);
+    assert.deepEqual(progress.slice(0, 3), [4, 8, 10]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
