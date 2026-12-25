@@ -7,11 +7,15 @@
     <meta name="description" content="SmartPan — 把 115 / 123 / 光鸭云盘变成 Emby 可以直接播放的 STRM 媒体库" />
     <title>SmartPan · 多网盘 STRM 媒体库</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css?v=1.0.5" />
+    <link rel="stylesheet" href="/styles.css?v=1.0.6" />
   </head>
-  <body>
+  <body class="booting">
     <div class="ambient ambient-a"></div>
     <div class="ambient ambient-b"></div>
+    <div class="boot-screen" id="boot-screen" role="status" aria-live="polite">
+      <div class="boot-spinner" aria-hidden="true"></div>
+      <p>正在准备你的媒体工作台…</p>
+    </div>
 
     <div class="app-shell">
       <aside class="sidebar" id="sidebar">
@@ -98,7 +102,7 @@
           </div>
           <div class="sidebar-meta">
             <button class="sidebar-version-button" type="button" data-action="open-about" title="查看版本和更新内容">
-              <span>SmartPan <b id="sidebar-version">0.1.0</b></span>
+              <span>SmartPan <b id="sidebar-version">1.0.6</b></span>
               <span class="sidebar-update-badge" id="sidebar-update-badge" hidden>NEW</span>
             </button>
             <span class="meta-sep"></span>
@@ -152,6 +156,6 @@
     <div class="toast-region" id="toast-region" aria-live="polite"></div>
     <div id="modal-root"></div>
 
-    <script type="module" src="/app.js?v=1.0.5"></script>
+    <script type="module" src="/app.js?v=1.0.6"></script>
   </body>
 </html>

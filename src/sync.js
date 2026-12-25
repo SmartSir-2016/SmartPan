@@ -27,6 +27,34 @@ function matchKeyword(name, keywords) {
   return keywords.find((keyword) => lower.includes(keyword)) || '';
 }
 
+export function organizerBlockedSourceIds(store, library) {
+  const blocked = new Map();
+  const targets = Array.isArray(store?.state?.organizeTargets) ? store.state.organizeTargets : [];
+  const libraryAccountId = String(
+    library?.accountId
+    || store?.settings?.activeAccountId
+    || store?.activeAccount?.id
+    || '',
+  ).trim();
+  const fallbackAccountId = String(store?.settings?.activeAccountId || store?.activeAccount?.id || '').trim();
+  const add = (item, reason) => {
+    if (!item) return;
+    for (const value of [item.sourceId, item.sourceVideoId]) {
+      const id = String(value || '').trim();
+      if (id && !blocked.has(id)) blocked.set(id, reason);
+    }
+  };
+  for (const target of targets) {
+    const targetAccountId = String(target?.accountId || fallbackAccountId || '').trim();
+    if (libraryAccountId && targetAccountId && libraryAccountId !== targetAccountId) continue;
+    for (const item of target?.pendingManual || []) add(item, '待手动识别');
+    for (const item of target?.pendingDuplicates || []) add(item, '重复冲突未处理');
+    for (const item of target?.pendingUnorganized || []) add(item, '尚未整理');
+    for (const item of target?.pendingOperations || []) add(item, '尚未整理');
+  }
+  return blocked;
+}
+
 function uniqueSegment(original, used) {
   const base = safeSegment(original);
   const ext = path.extname(base);
@@ -61,6 +89,7 @@ export async function scanRemoteFiles({
   signal,
   maxDepth = 12,
   maxFiles = 200000,
+  blockedIds = new Map(),
   onProgress = () => {},
   onLog = () => {},
 }) {
@@ -76,12 +105,21 @@ export async function scanRemoteFiles({
   let skippedSmallFiles = 0;
   let excludedDirs = 0;
   let excludedFiles = 0;
+  let blockedFiles = 0;
+  let blockedDirs = 0;
 
   async function walk(cid, relativeDir, depth) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     if (depth > maxDepth) {
       skippedDirs += 1;
       onLog('warn', `目录层级超过上限：${relativeDir || '/'}`, `最大扫描深度 ${maxDepth} 层`);
+      return;
+    }
+    const blockedReason = blockedIds.get(String(cid));
+    if (blockedReason) {
+      blockedDirs += 1;
+      skippedDirs += 1;
+      onLog('warn', `跳过未整理目录：${relativeDir || '/'}`, blockedReason);
       return;
     }
     if (visited.has(cid)) return;
@@ -102,6 +140,22 @@ export async function scanRemoteFiles({
       if (shouldSkipName(entry.name, library.includeHidden)) {
         if (entry.isDir) skippedDirs += 1;
         else skippedFiles += 1;
+        continue;
+      }
+      const entryBlockedReason = blockedIds.get(String(entry.id));
+      if (entryBlockedReason) {
+        if (entry.isDir) {
+          blockedDirs += 1;
+          skippedDirs += 1;
+        } else {
+          blockedFiles += 1;
+          skippedFiles += 1;
+        }
+        onLog(
+          'warn',
+          `${entry.isDir ? '跳过未整理目录' : '跳过未整理视频'}：${entry.name}`,
+          entryBlockedReason,
+        );
         continue;
       }
       if (entry.isDir) {
@@ -176,6 +230,8 @@ export async function scanRemoteFiles({
     skippedSmallFiles,
     excludedDirs,
     excludedFiles,
+    blockedDirs,
+    blockedFiles,
     maxDepth,
   };
 }
@@ -621,6 +677,7 @@ export class SyncManager {
         library,
         signal: controller.signal,
         maxDepth: settings.maxScanDepth,
+        blockedIds: organizerBlockedSourceIds(this.store, library),
         onProgress: (info) => {
           progress(info);
           heartbeat(
@@ -642,7 +699,7 @@ export class SyncManager {
       appendLog(
         'info',
         '扫描完成',
-        `目录 ${scan.scannedDirs} 个，视频 ${scan.files.length} 个；跳过文件 ${scan.skippedFiles} 个（其中小于容量阈值 ${scan.skippedSmallFiles} 个），关键词排除目录 ${scan.excludedDirs} 个 / 文件 ${scan.excludedFiles} 个${detailCapped ? '（逐条明细已截断）' : ''}`,
+        `目录 ${scan.scannedDirs} 个，视频 ${scan.files.length} 个；跳过文件 ${scan.skippedFiles} 个（其中小于容量阈值 ${scan.skippedSmallFiles} 个），未整理跳过目录 ${scan.blockedDirs} 个 / 文件 ${scan.blockedFiles} 个，关键词排除目录 ${scan.excludedDirs} 个 / 文件 ${scan.excludedFiles} 个${detailCapped ? '（逐条明细已截断）' : ''}`,
       );
       this.logs?.info('sync', `扫描完成：${task.libraryName}`, {
         taskId: task.id,
@@ -692,7 +749,9 @@ export class SyncManager {
       const noCleanup = Boolean(library.deleteOrphans)
         && scan.files.length === 0
         && Number(library.fileCount) > 0
-        && scan.skippedSmallFiles === 0;
+        && scan.skippedSmallFiles === 0
+        && scan.blockedFiles === 0
+        && scan.blockedDirs === 0;
       if (noCleanup) {
         warning = '本次未扫描到视频文件，为避免误删已跳过清理';
         appendLog('warn', '跳过清理', warning);

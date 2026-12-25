@@ -944,7 +944,7 @@ export class PosterWall {
       }
       const attempts = Number(entry?.attempts) || 0;
       item.scrapeAttempts = attempts;
-      item.scrapeSkipped = Boolean(attempts >= skipAfter);
+      item.scrapeSkipped = Boolean(attempts >= skipAfter) && !(item.jav && item.status === 'partial');
     }
     for (const [key, value] of [...this.attemptCache.entries()]) {
       if (String(value?.libraryId || '') !== String(library.id)) continue;
@@ -1627,7 +1627,7 @@ export class PosterWall {
       updatedAt: new Date().toISOString(),
     });
     item.scrapeAttempts = attempts;
-    item.scrapeSkipped = Boolean(attempts >= skipAfter);
+    item.scrapeSkipped = Boolean(attempts >= skipAfter) && !(item.jav && item.status === 'partial');
     await this.saveAttemptCache();
   }
 
@@ -1641,8 +1641,9 @@ export class PosterWall {
       if (this.job.stopRequested) break;
       this.job.current = item.name;
       this.logJob('info', `开始处理：${item.name}`, '');
+      let result = null;
       try {
-        const result = await this.scrapeItem(item, settings, options);
+        result = await this.scrapeItem(item, settings, options);
         this.job.imageFailures += Number(result.imageFailures || 0);
         if (result.changed > 0) this.job.success += 1;
         else this.job.skipped += 1;
@@ -1660,7 +1661,12 @@ export class PosterWall {
           detail: error.message || '刮削失败',
         });
       }
-      await this.recordScrapeAttempt(item, settings);
+      const retryJavImages = Boolean(
+        item.jav
+        && result?.detail
+        && Number(result.imageFailures) > 0,
+      );
+      if (!retryJavImages) await this.recordScrapeAttempt(item, settings);
       this.job.processed += 1;
       this.posterCache.clear();
       this.posterScanCache.clear();
@@ -1891,6 +1897,8 @@ export class PosterWall {
       sources = [selectedSource];
     }
     if (sources.length === 0) throw new Error('请先在刮削设置中至少选择一个 JAV 源');
+    const javSettings = settings.jav || {};
+    const posterEnabled = javSettings.poster !== false;
     this.logJob(
       'info',
       `${customCode ? '手动指定' : '识别'} JAV 番号：${parsed.code}`,
@@ -1900,9 +1908,10 @@ export class PosterWall {
       settings: this.store.settings,
       code: parsed.base,
       sources,
-      jav: settings.jav || {},
+      jav: javSettings,
       shouldStop: () => this.job.stopRequested,
       onLog: (level, message, detailText) => this.logJob(level, message, detailText),
+      preferPoster: posterEnabled,
     });
     detail.code = parsed.code;
     this.logJob('info', `JAV 元数据：${detail.title}`, `来源 ${detail.source} · ${detail.code}`);
@@ -1911,9 +1920,7 @@ export class PosterWall {
       error.code = 'jav_cancelled';
       throw error;
     }
-    const javSettings = settings.jav || {};
     const nfoEnabled = javSettings.nfo !== false;
-    const posterEnabled = javSettings.poster !== false;
     const stillsEnabled = javSettings.stills !== false;
     const thumbEnabled = javSettings.thumb !== false;
     const overwrite = force || settings.writeMode === 'overwrite' || (nfoEnabled && !item.hasJavNfo);

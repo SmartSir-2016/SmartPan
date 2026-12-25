@@ -256,9 +256,11 @@ test('番号模式超过单次上限时按批次执行', async () => {
   assert.equal(first.success, 1);
   assert.equal(first.remaining, 1);
   assert.match(state.organizeTargets[0].lastSummary, /本轮计划还有 1 项/);
+  assert.equal(state.organizeTargets[0].pendingOperations.length, 1);
   const second = await organizer.runTarget(state.organizeTargets[0]);
   assert.equal(second.success, 1);
   assert.equal(second.remaining, 0);
+  assert.equal(state.organizeTargets[0].pendingOperations.length, 0);
 });
 
 test('番号模式已规范的多版本文件夹不会计入未整理', async () => {

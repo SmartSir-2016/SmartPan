@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { SyncManager, cleanupOrphans, scanRemoteFiles, writeStrmFiles } from '../src/sync.js';
+import { SyncManager, cleanupOrphans, organizerBlockedSourceIds, scanRemoteFiles, writeStrmFiles } from '../src/sync.js';
 
 function fakePan(tree) {
   return {
@@ -87,6 +87,50 @@ test('scanRemoteFiles 在超过深度时停止', async () => {
   const result = await scanRemoteFiles({ pan, library, maxDepth: 0 });
   assert.equal(result.files.length, 0);
   assert.equal(result.skippedDirs, 1);
+});
+
+test('同步会跳过整理目录中的待识别、重复冲突和未整理项目', async () => {
+  const store = {
+    settings: { activeAccountId: 'acc1' },
+    state: {
+      organizeTargets: [
+        {
+          accountId: 'acc1',
+          pendingManual: [{ sourceId: '20' }],
+          pendingDuplicates: [{ sourceId: '30', sourceVideoId: '31' }],
+          pendingUnorganized: [{ sourceId: '40' }],
+          pendingOperations: [{ sourceId: '50' }],
+        },
+        {
+          accountId: 'acc2',
+          pendingManual: [{ sourceId: '60' }],
+        },
+      ],
+    },
+  };
+  const blocked = organizerBlockedSourceIds(store, { accountId: 'acc1' });
+  assert.deepEqual([...blocked.keys()].sort(), ['20', '30', '31', '40', '50']);
+  const pan = fakePan({
+    0: [
+      { id: '20', name: '未识别目录', isDir: true },
+      { id: '30', name: '重复文件.mkv', isDir: false, pickCode: 'p30', size: 100 },
+      { id: '31', name: '重复视频.mkv', isDir: false, pickCode: 'p31', size: 100 },
+      { id: '40', name: '未整理.mkv', isDir: false, pickCode: 'p40', size: 100 },
+      { id: '50', name: '等待整理.mkv', isDir: false, pickCode: 'p50', size: 100 },
+      { id: '60', name: '其它账号.mkv', isDir: false, pickCode: 'p60', size: 100 },
+      { id: '70', name: '正常.mkv', isDir: false, pickCode: 'p70', size: 100 },
+    ],
+    20: [{ id: '21', name: 'inside.mkv', isDir: false, pickCode: 'p21', size: 100 }],
+  });
+  const result = await scanRemoteFiles({
+    pan,
+    library: { ...library, accountId: 'acc1' },
+    blockedIds: blocked,
+    maxDepth: 10,
+  });
+  assert.deepEqual(result.files.map((file) => file.name), ['其它账号.mkv', '正常.mkv']);
+  assert.equal(result.blockedDirs, 1);
+  assert.equal(result.blockedFiles, 4);
 });
 
 test('scanRemoteFiles 按关键词排除目录和文件', async () => {

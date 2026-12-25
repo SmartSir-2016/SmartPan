@@ -412,8 +412,8 @@ function normalizeOrganizeTarget(body, current, { config, accounts = [], activeA
     : (['auto', 'movie', 'tv'].includes(body.mediaType) ? body.mediaType : 'auto');
   const rawBatchSize = body.batchSize ?? current?.batchSize ?? 60;
   const batchSize = Number(rawBatchSize);
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 60) {
-    throw badRequest('每次整理数量需在 1 到 60 之间');
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 120) {
+    throw badRequest('每次整理数量需在 1 到 120 之间');
   }
   return {
     name,
@@ -2908,10 +2908,11 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
 
   async function handleSession(req, res, method) {
     if (method === 'GET') {
+      const authenticated = auth.isAuthenticated(req);
       sendJson(res, 200, {
         authRequired: auth.required,
-        authenticated: auth.isAuthenticated(req),
-        username: auth.username,
+        authenticated,
+        ...(authenticated ? { username: auth.username } : {}),
         defaultCredentials: auth.defaultCredentials,
         version: config.version,
       });

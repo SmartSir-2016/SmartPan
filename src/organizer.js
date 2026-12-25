@@ -1858,6 +1858,7 @@ export class Organizer {
       item.pendingManual = [];
       item.pendingDuplicates = [];
       item.pendingUnorganized = [];
+      item.pendingOperations = [];
       item.lastLogRunAt = new Date(started).toISOString();
       item.progress = currentProgress;
       item.phase = currentPhase;
@@ -1894,7 +1895,7 @@ export class Organizer {
       });
       plan.targetId = target.id;
       currentTotal = Math.max(currentTotal, Number(plan.stats?.total) || 0);
-      const batchSize = Math.max(1, Math.min(Number(target.batchSize) || 60, 60));
+      const batchSize = Math.max(1, Math.min(Number(target.batchSize) || 60, 120));
       const batchOperations = plan.operations.slice(0, batchSize);
       const remaining = Math.max(0, plan.operations.length - batchOperations.length);
       setProgress(60, '整理', currentTotal
@@ -1945,6 +1946,7 @@ export class Organizer {
         pendingManual: manualItems,
         pendingDuplicates: duplicateItems,
         pendingUnorganized: unorganizedItems,
+        pendingOperations: [],
       });
       this.logs?.info('organize', `整理扫描完成：${target.name}`, {
         targetId: target.id,
@@ -1967,6 +1969,12 @@ export class Organizer {
           lastDurationMs: Date.now() - started,
           progress: 100,
           phase: '预览完成',
+          pendingOperations: plan.operations.map((operation) => ({
+            sourceId: operation.sourceId,
+            sourceName: operation.sourceName,
+            kind: operation.kind,
+            reason: '等待执行整理',
+          })),
         });
         this.logs?.info('organize', `定时预览完成：${target.name}`, {
           targetId: target.id,
@@ -2012,6 +2020,35 @@ export class Organizer {
       currentPending = Math.max(0, unorganizedTotal - result.success);
       currentPendingOps = Math.max(0, (Number(plan.stats?.pendingOps) || plan.operations.length) - result.success);
       currentOrganized = Math.min(currentTotal, organizedTotal + result.success);
+      const attemptedOperationIds = new Set(batchOperations.map((operation) => String(operation.id)));
+      const successfulOperationIds = new Set(
+        (result.results || [])
+          .filter((item) => item.status === 'success')
+          .map((item) => String(item.operationId || '')),
+      );
+      const failedOperationIds = new Set(
+        (result.results || [])
+          .filter((item) => item.status !== 'success')
+          .map((item) => String(item.operationId || '')),
+      );
+      const pendingOperationItems = plan.operations
+        .filter((operation) => {
+          const id = String(operation.id);
+          return failedOperationIds.has(id) || !successfulOperationIds.has(id);
+        })
+        .map((operation) => {
+          const id = String(operation.id);
+          return {
+            sourceId: operation.sourceId,
+            sourceName: operation.sourceName,
+            kind: operation.kind,
+            reason: failedOperationIds.has(id)
+              ? '本次整理未成功'
+              : attemptedOperationIds.has(id)
+                ? '本次整理未完成'
+                : '超过单次整理数量，等待下次整理',
+          };
+        });
       const summary = `总 ${currentTotal}，已整理 ${currentOrganized}，未整理 ${currentPending}；成功 ${result.success}，失败 ${result.failed}，跳过 ${result.skipped}${remaining > 0 ? `，本轮计划还有 ${remaining} 项，下次运行继续` : ''}`;
       setProgress(100, '完成', {
         processed: currentTotal,
@@ -2029,6 +2066,7 @@ export class Organizer {
         lastDurationMs: Date.now() - started,
         progress: 100,
         phase: '完成',
+        pendingOperations: pendingOperationItems,
       });
       this.logs?.[status === 'failed' ? 'error' : 'info']('organize', `整理完成：${target.name}`, {
         targetId: target.id,

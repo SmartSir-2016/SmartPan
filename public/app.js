@@ -277,6 +277,13 @@ const PROJECT_URL = 'https://github.com/SmartSir-2016/SmartPan';
 
 // 当前版本的本地更新说明；有新版本时关于弹窗优先展示 GitHub Release 内容。
 const RELEASE_NOTES = {
+  '1.0.6': [
+    '目录整理中待识别、重复冲突、未整理以及本轮被数量限制的影片不再生成 STRM',
+    '目录整理每次最多数量提升到 120，默认保持 60',
+    '自动刮削 JAV 时优先选择带封面的源，图片下载失败会自动重试，部分缺失的 JAV 不再被自动跳过',
+    '登录页不再自动填充用户名',
+    '修复未登录时先短暂显示控制台和 0.1.0 版本号，再跳转登录页的问题',
+  ],
   '1.0.5': [
     '115、123、光鸭云盘支持互相同步复制或移动文件和文件夹',
     '新增 123 云盘和光鸭云盘的跨盘上传通道',
@@ -1654,7 +1661,7 @@ function openPosterSettingsModal() {
             <label class="field">
               <span>连续刮削次数</span>
               <input class="input" id="poster-missing-skip-after" type="number" min="0" max="100" step="1" value="${esc(settings.missingSkipAfter ?? 3)}" />
-              <span class="field-hint">同一影片连续刮削 N 次后仍然缺失或部分缺失，后续自动刮削会跳过它；点卡片上的“匹配”或“重刮”会清空次数并重新处理。填 0 表示不自动跳过。</span>
+              <span class="field-hint">同一影片连续刮削 N 次后仍然缺失或部分缺失，后续自动刮削会跳过它；JAV 条目只要仍有缺失，会自动重试并优先寻找带封面的源。点卡片上的“匹配”或“重刮”会清空次数并重新处理。填 0 表示不自动跳过。</span>
             </label>
           </div>
           <div class="poster-settings-section">
@@ -7468,8 +7475,8 @@ function openOrganizeTargetModal(target = null) {
             </div>
             <div class="field">
               <label for="target-batch-size">每次最多整理</label>
-              <input class="input" id="target-batch-size" type="number" min="1" max="60" value="${esc(value.batchSize || 60)}" />
-              <span class="field-hint">默认 60。数量多时分批执行，剩余项目下次继续。</span>
+              <input class="input" id="target-batch-size" type="number" min="1" max="120" value="${esc(value.batchSize || 60)}" />
+              <span class="field-hint">默认 60，最多 120。数量多时分批执行，剩余项目下次继续；本轮未整理的影片不会生成 STRM。</span>
             </div>
             <div class="field span-2">
               <label>整理目录</label>
@@ -7970,8 +7977,8 @@ function showLogin(session = {}) {
     state.refreshTimer = null;
   }
   document.body.classList.add('login-mode');
+  document.body.classList.remove('booting');
   document.title = '登录 · SmartPan';
-  const username = String(session.username || 'smartpan');
   const defaultCredentials = session.defaultCredentials === true;
   const version = String(session.version || state.system?.version || '');
   const page = document.createElement('div');
@@ -8015,7 +8022,7 @@ function showLogin(session = {}) {
             <label for="login-username">账号</label>
             <div class="login-input-wrap">
               ${icon('user')}
-              <input id="login-username" type="text" value="${esc(username)}" autocomplete="username" placeholder="输入登录账号" required />
+              <input id="login-username" type="text" value="" autocomplete="off" placeholder="输入登录账号" required />
             </div>
           </div>
           <div class="login-field">
@@ -10091,6 +10098,7 @@ window.addEventListener('resize', () => {
 /* ---------- Boot ---------- */
 
 async function boot() {
+  document.body.classList.add('booting');
   hydrate();
   try {
     const session = await api('/api/session');
@@ -10105,6 +10113,8 @@ async function boot() {
     if (error.code === 'unauthorized') return;
     $('#view').innerHTML = `<div class="page-loading"><div class="loading-mark" style="color:var(--red);background:var(--red-soft)">${icon('alert')}</div><p>${esc(error.message)}</p><button class="button" type="button" id="boot-retry">重新加载</button></div>`;
     $('#boot-retry')?.addEventListener('click', () => window.location.reload());
+  } finally {
+    document.body.classList.remove('booting');
   }
 }
 

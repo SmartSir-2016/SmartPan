@@ -85,7 +85,7 @@ test('默认管理登录为 smartpan / smartpan，并可在设置中修改', asy
     const session = await (await fetch(`${ctx.base}/api/session`)).json();
     assert.equal(session.authRequired, true);
     assert.equal(session.authenticated, false);
-    assert.equal(session.username, 'smartpan');
+    assert.equal(session.username, undefined);
     assert.equal(session.defaultCredentials, true);
 
     const login = await fetch(`${ctx.base}/api/login`, {

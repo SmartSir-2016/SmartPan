@@ -573,7 +573,15 @@ const FETCHERS = {
   avsox: fetchAvsox,
 };
 
-export async function scrapeJav({ settings, code, sources = JAV_SOURCE_IDS, jav = {}, shouldStop = null, onLog = null }) {
+export async function scrapeJav({
+  settings,
+  code,
+  sources = JAV_SOURCE_IDS,
+  jav = {},
+  shouldStop = null,
+  onLog = null,
+  preferPoster = false,
+}) {
   const cancelled = () => {
     if (!shouldStop?.()) return false;
     const error = new Error('刮削已停止');
@@ -588,6 +596,8 @@ export async function scrapeJav({ settings, code, sources = JAV_SOURCE_IDS, jav 
   const errors = [];
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let requested = 0;
+  let fallback = null;
+  let fallbackSourceName = '';
   for (const sourceId of ordered) {
     const fetcher = FETCHERS[sourceId];
     if (!fetcher) continue;
@@ -602,8 +612,16 @@ export async function scrapeJav({ settings, code, sources = JAV_SOURCE_IDS, jav 
         onLog?.('info', `JAV 源：${sourceName}`, `搜索番号 ${code}${attempt > 0 ? `（第 ${attempt + 1} 次尝试）` : ''}`);
         const result = await fetcher(code, settings, config);
         if (!result?.title) throw new Error('未解析到标题');
-        onLog?.('info', `JAV 匹配成功：${sourceName}`, `${code} · ${result.title}`);
-        return result;
+        if (!preferPoster || result.poster) {
+          onLog?.('info', `JAV 匹配成功：${sourceName}`, `${code} · ${result.title}`);
+          return result;
+        }
+        if (!fallback) {
+          fallback = result;
+          fallbackSourceName = sourceName;
+          onLog?.('info', `JAV 元数据命中但暂无封面：${sourceName}`, '继续尝试其他源获取封面');
+        }
+        break;
       } catch (error) {
         if (error?.code === 'jav_cancelled') throw error;
         const message = error.message || '请求失败';
@@ -615,6 +633,10 @@ export async function scrapeJav({ settings, code, sources = JAV_SOURCE_IDS, jav 
         onLog?.('warn', `JAV 源失败：${sourceName}`, message);
       }
     }
+  }
+  if (fallback) {
+    onLog?.('info', `JAV 匹配成功：${fallbackSourceName}`, `${code} · ${fallback.title}`);
+    return fallback;
   }
   const error = new Error(`JAV 刮削失败，所有源都没有结果：${errors.join('；')}`);
   error.code = 'jav_no_match';
@@ -690,25 +712,38 @@ export async function checkJavCookie({ settings = {}, jav = {} } = {}) {
 export async function fetchJavImage(url, settings, referer = '', jav = {}) {
   const target = new URL(url);
   const timeoutMs = Math.max(5, Math.min(120, Number(jav?.timeoutSeconds) || 20)) * 1000;
-  const headers = {
-    'User-Agent': USER_AGENT,
-    Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-    Referer: referer || `${target.origin}/`,
-  };
-  if (settings.tmdbProxyEnabled && settings.tmdbProxyUrl && target.protocol === 'https:') {
-    const response = await requestViaHttpProxy(target, settings, timeoutMs, false, { headers });
-    const contentType = response.headers['content-type'] || '';
-    return { body: response.body, contentType, ext: imageExtension(url, contentType) };
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const headers = {
+      'User-Agent': USER_AGENT,
+      Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      Referer: attempt === 0 ? (referer || `${target.origin}/`) : `${target.origin}/`,
+    };
+    try {
+      if (settings.tmdbProxyEnabled && settings.tmdbProxyUrl && target.protocol === 'https:') {
+        const response = await requestViaHttpProxy(target, settings, timeoutMs, false, { headers });
+        if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
+        const contentType = response.headers?.['content-type'] || response.headers?.['Content-Type'] || '';
+        if (contentType && !/^image\//i.test(contentType)) throw new Error('返回的不是图片');
+        return { body: response.body, contentType, ext: imageExtension(url, contentType) };
+      }
+      const response = await fetch(target, { headers, signal: AbortSignal.timeout(timeoutMs) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType && !/^image\//i.test(contentType)) throw new Error('返回的不是图片');
+      return {
+        body: Buffer.from(await response.arrayBuffer()),
+        contentType,
+        ext: imageExtension(url, contentType),
+      };
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+      }
+    }
   }
-  const response = await fetch(target, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const contentType = response.headers.get('content-type') || '';
-  if (contentType && !/^image\//i.test(contentType)) throw new Error('返回的不是图片');
-  return {
-    body: Buffer.from(await response.arrayBuffer()),
-    contentType,
-    ext: imageExtension(url, contentType),
-  };
+  throw lastError || new Error('JAV 图片下载失败');
 }
 
 export { stripHtml, decodeEntities };

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   checkJavCookie,
+  fetchJavImage,
   JAV_SOURCE_IDS,
   normalizeJavSettings,
   parseAvsox,
@@ -259,6 +260,78 @@ test('JavDB 详情页需要登录时回退到搜索结果卡片', async () => {
     assert.equal(result.date, '2024-06-28');
     assert.equal(result.rating, 4.12);
     assert.match(result.poster, /ZNXE1A\.jpg$/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('JAV 自动刮削会继续尝试带封面的源', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const value = String(url);
+    if (value.includes('javbus.com/DASD-504')) {
+      return new Response('<h3>测试影片</h3>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (value.includes('javdb581.com/search')) {
+      return new Response(`
+        <div class="movie-list">
+          <a href="/v/cover1" class="box">
+            <div class="video-title"><strong>DASD-504</strong> 测试影片</div>
+          </a>
+        </div>`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (value.includes('javdb581.com/v/cover1')) {
+      return new Response(`
+        <strong class="current-title">测试影片</strong>
+        <div class="column-video-cover"><img src="https://javdb581.com/cover.jpg"></div>`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    return new Response('', { status: 503 });
+  };
+  try {
+    const result = await scrapeJav({
+      settings: { tmdbProxyEnabled: false },
+      code: 'DASD-504',
+      sources: ['javbus', 'javdb'],
+      jav: { retries: 0, intervalMs: 0 },
+      preferPoster: true,
+    });
+    assert.equal(result.source, 'javdb');
+    assert.match(result.poster, /cover\.jpg$/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('JAV 图片下载失败会自动重试', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) return new Response('busy', { status: 503 });
+    return new Response(Buffer.from('image-bytes'), {
+      status: 200,
+      headers: { 'Content-Type': 'image/jpeg' },
+    });
+  };
+  try {
+    const result = await fetchJavImage(
+      'https://img.example/cover.jpg',
+      { tmdbProxyEnabled: false },
+      'https://www.example/page',
+      { timeoutSeconds: 5 },
+    );
+    assert.equal(calls, 2);
+    assert.equal(result.body.toString(), 'image-bytes');
+    assert.equal(result.ext, '.jpg');
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -104,6 +104,39 @@ test('定时整理目录按添加时间倒序排列', async () => {
   }
 });
 
+test('整理目录每次最多数量支持到 120', async () => {
+  const ctx = await makeApp();
+  try {
+    const accepted = await fetch(`${ctx.base}/api/organize/targets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '批量整理',
+        cid: '123',
+        path: '批量整理',
+        batchSize: 120,
+        schedule: { mode: 'interval', intervalMinutes: 60 },
+      }),
+    });
+    assert.equal(accepted.status, 201);
+    assert.equal((await accepted.json()).target.batchSize, 120);
+    const rejected = await fetch(`${ctx.base}/api/organize/targets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '超出批量',
+        cid: '123',
+        path: '超出批量',
+        batchSize: 121,
+        schedule: { mode: 'interval', intervalMinutes: 60 },
+      }),
+    });
+    assert.equal(rejected.status, 400);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('运行日志可读取和清空', async () => {
   const ctx = await makeApp();
   try {
