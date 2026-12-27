@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createPanClient } from './providers.js';
+import {
+  accountHasCredentials,
+  accountPanSignature,
+  accountProvider,
+  createPanClient,
+  panOptionsForAccount,
+} from './providers.js';
 import { refreshEmby, refreshEmbyLibrary } from './emby.js';
 import { computeNextRun, normalizeSchedule } from './schedule.js';
 import { conflict, notFound } from './errors.js';
@@ -25,6 +31,28 @@ const MAX_COMPLETED_PER_ACCOUNT = 2000;
 
 function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function offlineTaskArray(result) {
+  if (Array.isArray(result)) return result;
+  if (result && Array.isArray(result.tasks)) return result.tasks;
+  return [];
+}
+
+async function loadOfflineTasks(pan) {
+  if (typeof pan?.offlineTaskList === 'function') {
+    return offlineTaskArray(await pan.offlineTaskList(1));
+  }
+  if (typeof pan?.offlineTasks === 'function') {
+    return offlineTaskArray(await pan.offlineTasks(1));
+  }
+  return [];
+}
+
+function offlineTaskCompleted(task) {
+  return Number(task?.status) === 2
+    || Number(task?.rawStatus) === 2
+    || task?.statusKey === 'done';
 }
 
 function validDate(value) {
@@ -391,7 +419,11 @@ export class AutomationManager {
     );
     if (allOfflineAutomations.length === 0) return;
     const targetAutomations = allOfflineAutomations.filter((item) => item.enabled !== false);
-    const accounts = this.store.accounts.filter((account) => account && account.cookie);
+    const accounts = this.store.accounts.filter((account) => (
+      account
+      && accountHasCredentials(account)
+      && ['115', '123', 'guangya'].includes(accountProvider(account))
+    ));
     if (accounts.length === 0) return;
     this.lastOfflinePollAt = now;
     this.offlinePolling = true;
@@ -403,28 +435,29 @@ export class AutomationManager {
         try {
           const clientKey = [
             account.id,
-            account.cookie,
+            accountProvider(account),
+            accountPanSignature(account, this.store.settings),
             this.store.settings.downloadUserAgent || '',
             this.store.settings.requestIntervalMs || 0,
           ].join('|');
           let pan = this.offlineClients.get(clientKey);
           if (!pan) {
-            pan = this.panFactory({
-              cookie: account.cookie,
+            pan = this.panFactory(panOptionsForAccount(account, this.store.settings, {
               userAgent: this.store.settings.downloadUserAgent,
               requestIntervalMs: this.store.settings.requestIntervalMs,
-            });
+              writeIntervalMs: 0,
+            }));
             this.offlineClients.set(clientKey, pan);
           }
-          tasks = await pan.offlineTasks(1);
+          tasks = await loadOfflineTasks(pan);
         } catch (error) {
-          this.logger.warn?.(`[自动联动] 读取 115 离线任务失败（${account.name || account.id}）:`, error.message);
+          this.logger.warn?.(`[自动联动] 读取离线任务失败（${account.name || account.id}）:`, error.message);
           continue;
         }
         const completedKeys = [];
         const completedTasks = [];
         for (const task of tasks) {
-          if (Number(task?.status) !== 2) continue;
+          if (!offlineTaskCompleted(task)) continue;
           const key = String(task?.info_hash || task?.file_id || task?.id || task?.name || '');
           if (!key) continue;
           completedKeys.push(key);

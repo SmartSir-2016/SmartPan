@@ -435,6 +435,63 @@ test('网盘工厂和凭证保存支持光鸭云盘', () => {
   assert.equal(saved[0].connected, true);
 });
 
+test('光鸭云盘离线下载会解析、提交并读取任务列表', async () => {
+  const submitted = [];
+  const client = new PanGuangyaClient({
+    clientId: 'guangya-offline-client',
+    accessToken: 'offline-access',
+    tokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    fetchImpl: async (url, options = {}) => {
+      const target = String(url);
+      if (target.endsWith('/cloudcollection/v1/resolve_res')) {
+        assert.deepEqual(JSON.parse(options.body), { url: 'magnet:?xt=urn:btih:abc' });
+        return jsonResponse({
+          code: 0,
+          msg: 'success',
+          data: {
+            url: 'https://pan.example/offline-task',
+            btResInfo: {
+              fileName: '测试合集',
+              subfiles: [{ fileIndex: 0 }, { fileIndex: 2 }],
+            },
+          },
+        });
+      }
+      if (target.endsWith('/cloudcollection/v1/create_task')) {
+        submitted.push(JSON.parse(options.body));
+        return jsonResponse({ code: 0, msg: 'success', data: { taskId: 'gy-task-1' } });
+      }
+      if (target.endsWith('/cloudcollection/v1/list_task')) {
+        return jsonResponse({
+          code: 0,
+          msg: 'success',
+          data: {
+            list: [
+              { taskId: 'gy-task-1', fileName: '下载中', status: 1, totalSize: 100, progress: 60 },
+              { taskId: 'gy-task-2', fileName: '已完成', status: 2, totalSize: 200, progress: 100 },
+              { taskId: 'gy-task-3', fileName: '失败', status: 3, totalSize: 300, progress: 0 },
+            ],
+          },
+        });
+      }
+      throw new Error(`unexpected URL: ${target}`);
+    },
+  });
+  assert.equal(await client.offlineAdd(['magnet:?xt=urn:btih:abc'], 'gyp-folder-1'), true);
+  assert.deepEqual(submitted[0], {
+    url: 'https://pan.example/offline-task',
+    parentId: 'gyp-folder-1',
+    newName: '测试合集',
+    fileIndexes: [0, 2],
+  });
+  const list = await client.offlineTaskList(1);
+  assert.equal(list.source, 'guangya');
+  assert.equal(list.tasks[0].statusKey, 'active');
+  assert.equal(list.tasks[0].percent, 60);
+  assert.equal(list.tasks[1].statusKey, 'done');
+  assert.equal(list.tasks[2].statusKey, 'failed');
+});
+
 test('光鸭云盘跨盘上传会走对象存储并返回文件 ID', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-guangya-upload-'));
   const filePath = path.join(root, 'demo.txt');

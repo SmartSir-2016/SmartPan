@@ -92,6 +92,17 @@ function parseTime(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function offlineNameFromUrl(value) {
+  const raw = text(value).trim();
+  try {
+    const parsed = new URL(raw);
+    const name = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '');
+    return name || raw;
+  } catch {
+    return raw || '离线任务';
+  }
+}
+
 function tokenExpiry(data) {
   if (Number.isFinite(Number(data?.expiresIn))) {
     return Date.now() + Number(data.expiresIn) * 1000;
@@ -144,6 +155,8 @@ export class Pan123Client {
     requestIntervalMs = 0,
     writeIntervalMs = 0,
     fetchImpl = globalThis.fetch,
+    offlineTasks = [],
+    onOfflineTasks = null,
   } = {}) {
     this.provider = '123';
     this.clientId = text(clientId).trim();
@@ -160,6 +173,17 @@ export class Pan123Client {
     this.fetchImpl = fetchImpl;
     this.downloadCache = new Map();
     this.downloadPending = new Map();
+    this.offlineTaskEntries = (Array.isArray(offlineTasks) ? offlineTasks : [])
+      .filter((task) => task && (task.id || task.taskId))
+      .slice(-100)
+      .map((task) => ({
+        id: text(task.id ?? task.taskId),
+        name: text(task.name || task.url || '离线任务'),
+        url: text(task.url || ''),
+        targetCid: text(task.targetCid || task.cid || '0'),
+        addedAt: task.addedAt || null,
+      }));
+    this.onOfflineTasks = typeof onOfflineTasks === 'function' ? onOfflineTasks : null;
   }
 
   hasCredentials() {
@@ -709,16 +733,105 @@ export class Pan123Client {
     };
   }
 
-  async offlineAdd() {
-    throw new AppError(400, '123 云盘暂不支持当前离线任务接口', 'pan_feature_unsupported');
+  async offlineAdd(urls, targetCid = 0, { signal } = {}) {
+    const list = (Array.isArray(urls) ? urls : String(urls || '').split(/\r?\n/))
+      .map((value) => String(value || '').trim())
+      .filter(Boolean);
+    if (list.length === 0) throw new AppError(400, '请填写离线下载链接');
+    const invalid = list.find((value) => !/^https?:\/\//i.test(value));
+    if (invalid) {
+      throw new AppError(400, '123 云盘开放平台离线下载仅支持 HTTP / HTTPS 链接', 'pan123_offline_url_invalid');
+    }
+    const safeTarget = String(targetCid || '0');
+    for (const url of list) {
+      await waitForRequestSlot(this.writeIntervalMs, signal);
+      const body = { url };
+      if (safeTarget && safeTarget !== '0') body.dirID = numericId(safeTarget);
+      const data = await this.#apiRequest('/api/v1/offline/download', {
+        method: 'POST',
+        body,
+        signal,
+        timeout: 60000,
+      });
+      const taskId = text(data?.taskID ?? data?.taskId ?? data?.task_id);
+      if (!taskId) throw upstreamError('123 云盘离线下载任务提交成功，但没有返回任务 ID');
+      this.offlineTaskEntries.push({
+        id: taskId,
+        name: offlineNameFromUrl(url),
+        url,
+        targetCid: safeTarget,
+        addedAt: new Date().toISOString(),
+      });
+      this.offlineTaskEntries = this.offlineTaskEntries.slice(-100);
+      this.onOfflineTasks?.(this.offlineTaskEntries.map((task) => ({ ...task })));
+    }
+    return true;
   }
 
   async offlineTasks() {
-    return [];
+    return this.offlineTaskEntries.map((task) => ({ ...task }));
   }
 
-  async offlineTaskList() {
-    return { source: '123', tasks: [] };
+  async offlineTaskList(page = 1, { signal } = {}) {
+    const safePage = Math.max(1, Number(page) || 1);
+    if (safePage > 1) return { source: '123', tasks: [] };
+    const tasks = [];
+    for (const task of this.offlineTaskEntries) {
+      let process = {};
+      let error = '';
+      try {
+        await waitForRequestSlot(this.requestIntervalMs, signal);
+        process = await this.#apiRequest('/api/v1/offline/download/process', {
+          query: { taskID: task.id },
+          signal,
+          timeout: 30000,
+        });
+      } catch (requestError) {
+        if (isAbortError(requestError)) throw requestError;
+        try {
+          await waitForRequestSlot(this.requestIntervalMs, signal);
+          process = await this.#apiRequest('/api/v1/offline/download/process', {
+            method: 'POST',
+            body: { taskID: numericId(task.id) },
+            signal,
+            timeout: 30000,
+          });
+        } catch (fallbackError) {
+          if (isAbortError(fallbackError)) throw fallbackError;
+          error = fallbackError.message || requestError.message || '查询离线任务失败';
+        }
+      }
+      const status = number(process?.status, error ? 1 : 0);
+      const statusKey = status === 2 ? 'done' : status === 1 ? 'failed' : 'active';
+      const statusText = status === 2
+        ? '已完成'
+        : status === 1
+          ? '下载失败'
+          : status === 3
+            ? '重试中'
+            : '下载中';
+      const percent = status === 2
+        ? 100
+        : Math.max(0, Math.min(100, number(process?.process ?? process?.progress, 0)));
+      tasks.push({
+        id: task.id,
+        name: task.name,
+        statusKey,
+        statusText,
+        rawStatus: status,
+        percent: Math.round(percent * 10) / 10,
+        size: 0,
+        rate: 0,
+        savePath: '',
+        saveCid: task.targetCid,
+        url: task.url,
+        error: error || (status === 1 ? '下载失败' : ''),
+        addedAt: task.addedAt || null,
+        updatedAt: null,
+        source: '123',
+      });
+    }
+    return { source: '123', tasks };
   }
 }
 

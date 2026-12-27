@@ -103,6 +103,22 @@ export function normalizeAccount(raw = {}) {
     id: /^[a-f0-9]{6,40}$/i.test(String(raw.id || '')) ? String(raw.id) : crypto.randomBytes(6).toString('hex'),
     provider,
     name: String(raw.name || raw.userName || defaultName).trim().slice(0, 60) || defaultName,
+    loginMode: provider === '123' && raw.loginMode === 'web' ? 'web' : 'open',
+    loginUuid: String(raw.loginUuid || '').trim(),
+    deviceType: String(raw.deviceType || '').trim().slice(0, 80),
+    osVersion: String(raw.osVersion || '').trim().slice(0, 80),
+    offlineTasks: Array.isArray(raw.offlineTasks)
+      ? raw.offlineTasks
+        .filter((task) => task && (task.id || task.taskId))
+        .slice(-100)
+        .map((task) => ({
+          id: String(task.id ?? task.taskId),
+          name: String(task.name || task.url || '离线任务').slice(0, 300),
+          url: String(task.url || '').slice(0, 3000),
+          targetCid: String(task.targetCid || task.cid || '0').slice(0, 80),
+          addedAt: task.addedAt || null,
+        }))
+      : [],
     cookie,
     clientId,
     clientSecret,

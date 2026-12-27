@@ -253,6 +253,57 @@ test('normalize123Credentials 规范化开放平台凭证', () => {
   );
 });
 
+test('123 云盘开放平台离线下载会提交任务并查询进度', async () => {
+  const submitted = [];
+  let savedTasks = [];
+  const tasks = new Map([
+    [1, { process: 40, status: 0 }],
+    [2, { process: 100, status: 2 }],
+  ]);
+  const client = new Pan123Client({
+    accessToken: 'offline-token',
+    tokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    onOfflineTasks: (tasks) => {
+      savedTasks = tasks;
+    },
+    fetchImpl: async (url, options = {}) => {
+      const target = new URL(String(url));
+      if (target.pathname === '/api/v1/offline/download') {
+        const body = JSON.parse(String(options.body));
+        submitted.push(body);
+        return jsonResponse({ code: 0, data: { taskID: submitted.length } });
+      }
+      if (target.pathname === '/api/v1/offline/download/process') {
+        return jsonResponse({ code: 0, data: tasks.get(Number(target.searchParams.get('taskID'))) });
+      }
+      throw new Error(`unexpected request ${target}`);
+    },
+  });
+  await client.offlineAdd(['https://example.com/a.mp4', 'https://example.com/b.mp4'], '200');
+  assert.deepEqual(submitted, [
+    { url: 'https://example.com/a.mp4', dirID: 200 },
+    { url: 'https://example.com/b.mp4', dirID: 200 },
+  ]);
+  const list = await client.offlineTaskList(1);
+  assert.equal(list.source, '123');
+  assert.equal(list.tasks.length, 2);
+  assert.equal(list.tasks[0].statusKey, 'active');
+  assert.equal(list.tasks[0].percent, 40);
+  assert.equal(list.tasks[1].statusKey, 'done');
+  assert.equal(list.tasks[1].percent, 100);
+  assert.equal(savedTasks.length, 2);
+  assert.equal(savedTasks[0].targetCid, '200');
+  assert.equal((await client.offlineTasks()).length, 2);
+});
+
+test('123 云盘开放平台离线下载只接受 HTTP/HTTPS', async () => {
+  const client = new Pan123Client({ accessToken: 'offline-token' });
+  await assert.rejects(
+    client.offlineAdd(['magnet:?xt=urn:btih:abc'], '0'),
+    (error) => error.code === 'pan123_offline_url_invalid',
+  );
+});
+
 test('123 云盘跨盘上传会分片上传并返回文件 ID', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-123-upload-'));
   const filePath = path.join(root, 'upload.txt');

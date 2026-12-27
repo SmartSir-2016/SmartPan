@@ -197,6 +197,40 @@ function rootParentId(cid) {
   return value === '0' || !value ? '' : value;
 }
 
+function offlineNameFromUrl(value, resolved = null) {
+  const btName = text(resolved?.btResInfo?.fileName).trim();
+  if (btName) return btName;
+  const raw = text(value).trim();
+  try {
+    const parsed = new URL(raw);
+    const name = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '');
+    return name || 'offline_download';
+  } catch {
+    return raw || 'offline_download';
+  }
+}
+
+function offlineFileIndexes(resolved = null) {
+  const subfiles = Array.isArray(resolved?.btResInfo?.subfiles)
+    ? resolved.btResInfo.subfiles
+    : [];
+  if (subfiles.length === 0) return [];
+  return subfiles.map((file, index) => {
+    const value = Number(file?.fileIndex);
+    return Number.isFinite(value) ? value : index;
+  });
+}
+
+function offlineStatusInfo(status) {
+  const value = Number(status);
+  if (value === 2) return { statusKey: 'done', statusText: '已完成' };
+  if (value === 3) return { statusKey: 'failed', statusText: '下载失败' };
+  if (value === 4) return { statusKey: 'failed', statusText: '已取消' };
+  if (value === 5) return { statusKey: 'done', statusText: '部分完成' };
+  if (value === 1) return { statusKey: 'active', statusText: '下载中' };
+  return { statusKey: 'active', statusText: '排队中' };
+}
+
 function resolveData(payload) {
   return payload?.data && typeof payload.data === 'object' ? payload.data : payload;
 }
@@ -1339,16 +1373,79 @@ export class PanGuangyaClient {
     };
   }
 
-  async offlineAdd() {
-    throw new AppError(400, '光鸭云盘暂不支持当前离线任务接口', 'pan_feature_unsupported');
+  async offlineAdd(urls, targetCid = '0', { signal } = {}) {
+    const list = (Array.isArray(urls) ? urls : String(urls || '').split(/\r?\n/))
+      .map((value) => String(value || '').trim())
+      .filter(Boolean);
+    if (list.length === 0) throw new AppError(400, '请填写离线下载链接');
+    for (const url of list) {
+      const resolvedPayload = await this.#apiRequest('/cloudcollection/v1/resolve_res', {
+        method: 'POST',
+        body: { url },
+        signal,
+        timeout: 60000,
+      });
+      const resolved = resolveData(resolvedPayload) || {};
+      const taskUrl = text(resolved.url).trim() || url;
+      const body = {
+        url: taskUrl,
+        parentId: rootParentId(targetCid),
+        newName: offlineNameFromUrl(taskUrl, resolved),
+      };
+      const fileIndexes = offlineFileIndexes(resolved);
+      if (fileIndexes.length > 0) body.fileIndexes = fileIndexes;
+      const createdPayload = await this.#apiRequest('/cloudcollection/v1/create_task', {
+        method: 'POST',
+        body,
+        signal,
+        timeout: 60000,
+      });
+      const created = resolveData(createdPayload) || {};
+      if (!text(created.taskId)) {
+        throw upstreamError('光鸭云盘离线下载任务提交成功，但没有返回任务 ID');
+      }
+    }
+    return true;
   }
 
   async offlineTasks() {
     return [];
   }
 
-  async offlineTaskList() {
-    return { source: 'guangya', tasks: [] };
+  async offlineTaskList(page = 1, { signal } = {}) {
+    const payload = await this.#apiRequest('/cloudcollection/v1/list_task', {
+      method: 'POST',
+      body: { pageSize: 50 },
+      signal,
+      timeout: 30000,
+    });
+    const data = resolveData(payload) || {};
+    const rawTasks = Array.isArray(data.list) ? data.list : [];
+    const tasks = rawTasks.map((task) => {
+      const status = number(task?.status, 0);
+      const info = offlineStatusInfo(status);
+      const percent = info.statusKey === 'done'
+        ? 100
+        : Math.max(0, Math.min(100, number(task?.progress, 0)));
+      return {
+        id: text(task?.taskId),
+        name: text(task?.fileName || task?.res || '离线任务'),
+        statusKey: info.statusKey,
+        statusText: info.statusText,
+        rawStatus: status,
+        percent: Math.round(percent * 10) / 10,
+        size: number(task?.totalSize, 0),
+        rate: 0,
+        savePath: '',
+        saveCid: '',
+        url: text(task?.res),
+        error: info.statusKey === 'failed' ? info.statusText : '',
+        addedAt: parseTime(task?.createTime),
+        updatedAt: null,
+        source: 'guangya',
+      };
+    });
+    return { source: 'guangya', tasks };
   }
 }
 

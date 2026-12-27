@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -31,6 +31,11 @@ test('解析 SmartPan STRM 与路径映射', async () => {
   );
   assert.equal(parseStrmPickCode('\uFEFFhttp://nas/api/play/proxy/abcd1234/a.mkv?token=x\n'), 'abcd1234');
   assert.equal(parsePlayUrlPickCode('https://example.com/not-play'), null);
+  const longPickCode = `w${'a'.repeat(600)}`;
+  assert.equal(
+    parsePlayUrlPickCode(`http://nas/api/play/redirect/${longPickCode}/Movie.mkv?token=abc`),
+    longPickCode,
+  );
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-proxy-path-'));
   try {

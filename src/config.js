@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.0.6';
+export const VERSION = '1.0.7';
 export const STARTED_AT = Date.now();
 
 function resolveDir(value, fallback) {

@@ -1,5 +1,6 @@
 import { Pan115Client } from './pan115.js';
 import { Pan123Client } from './pan123.js';
+import { Pan123WebClient } from './pan123web.js';
 import { GUANGYA_DEFAULT_CLIENT_ID, PanGuangyaClient } from './guangya.js';
 
 export const PAN_PROVIDERS = ['115', '123', 'guangya'];
@@ -25,6 +26,7 @@ export function accountHasCredentials(account) {
   if (!account) return false;
   const provider = accountProvider(account);
   if (provider === '123') {
+    if (account.loginMode === 'web') return Boolean(String(account.accessToken || '').trim());
     return Boolean(
       (String(account.clientId || '').trim() && String(account.clientSecret || '').trim())
       || String(account.accessToken || '').trim(),
@@ -48,10 +50,14 @@ export function accountPanSignature(account, settings = {}) {
   if (provider === '123') {
     return [
       '123',
+      String(account?.loginMode || 'open'),
       String(account?.clientId || ''),
       String(account?.clientSecret || ''),
       String(account?.accessToken || ''),
       String(account?.tokenExpiresAt || ''),
+      String(account?.loginUuid || ''),
+      String(account?.deviceType || ''),
+      String(account?.osVersion || ''),
       String(settings?.downloadUserAgent || ''),
     ].join('\u0000');
   }
@@ -98,10 +104,15 @@ export function panOptionsForAccount(account, settings = {}, overrides = {}) {
     return {
       provider,
       accountId: account?.id || '',
+      loginMode: account?.loginMode === 'web' ? 'web' : 'open',
       clientId: account?.clientId || '',
       clientSecret: account?.clientSecret || '',
       accessToken: account?.accessToken || '',
       tokenExpiresAt: account?.tokenExpiresAt || '',
+      loginUuid: account?.loginUuid || '',
+      deviceType: account?.deviceType || '',
+      osVersion: account?.osVersion || '',
+      offlineTasks: account?.offlineTasks || [],
       userAgent: overrides.userAgent ?? settings.downloadUserAgent ?? '',
       requestIntervalMs: overrides.requestIntervalMs ?? settings.requestIntervalMs ?? 0,
       writeIntervalMs: overrides.writeIntervalMs ?? settings.organizeIntervalMs ?? 0,
@@ -141,7 +152,11 @@ export function panOptionsForAccount(account, settings = {}, overrides = {}) {
 }
 
 export function createPanClient(options = {}) {
-  if (options.provider === '123') return new Pan123Client(options);
+  if (options.provider === '123') {
+    return options.loginMode === 'web'
+      ? new Pan123WebClient(options)
+      : new Pan123Client(options);
+  }
   if (options.provider === 'guangya') return new PanGuangyaClient(options);
   return new Pan115Client(options);
 }

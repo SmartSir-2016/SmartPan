@@ -153,6 +153,7 @@ const state = {
     builder: null,
   },
   qr: null,
+  qr123: null,
   dialogs: new Set(),
   refreshTimer: null,
 };
@@ -277,6 +278,19 @@ const PROJECT_URL = 'https://github.com/SmartSir-2016/SmartPan';
 
 // 当前版本的本地更新说明；有新版本时关于弹窗优先展示 GitHub Release 内容。
 const RELEASE_NOTES = {
+  '1.0.7': [
+    '123 云盘新增 123 App 扫码登录，无需开通开发者权益包',
+    '123 云盘账号可选择开放平台凭证或 App 扫码；已有账号可点击“改用 App 扫码”',
+    '扫码登录支持目录浏览、STRM 同步、播放、目录整理、WebDAV 和跨盘传输',
+    '扫码登录只保存登录凭证，不保存 123 云盘密码',
+    '123 云盘新增手机号 / 账号密码登录，可在开放平台、手机号密码和 App 扫码之间选择',
+    '123 云盘手机号密码登录只保存登录凭证，不保存密码',
+    '云端文件支持 115、123 云盘离线下载，并支持 115、123、光鸭云盘直接上传文件和文件夹',
+    '离线下载任务可在“离线任务”中查看，123 云盘支持任务进度刷新',
+    '光鸭云盘新增离线下载，支持任务列表和进度查看',
+    '123 云盘登录被其他设备挤下线时会提示重新登录',
+    '自动联动的离线下载完成触发器支持 115、123、光鸭云盘',
+  ],
   '1.0.6': [
     '目录整理中待识别、重复冲突、未整理以及本轮被数量限制的影片不再生成 STRM',
     '目录整理每次最多数量提升到 120，默认保持 60',
@@ -2622,7 +2636,7 @@ function renderBrowse() {
     || null;
   const connected = selectedAccount?.connected ?? state.overview?.account?.connected;
   const provider = accountProviderOf(selectedAccount);
-  const isPan115 = provider === '115';
+  const canOffline = provider === '115' || provider === '123' || provider === 'guangya';
   if (!connected) {
     return `
       <div class="page-intro"><div><h2>云端文件</h2><p>浏览和管理 115 / 123 / 光鸭云盘文件。</p></div></div>
@@ -2688,19 +2702,17 @@ function renderBrowse() {
           <summary class="button primary browse-new-summary">${icon('plus')}新建${icon('chevronDown', 'chevron')}</summary>
           <div class="browse-menu-panel">
             <button class="browse-menu-item" type="button" data-action="browse-new-folder">${icon('folder')}新建文件夹</button>
-            ${isPan115 ? `
             <button class="browse-menu-item" type="button" data-action="browse-upload-file">${icon('upload')}上传文件</button>
             <button class="browse-menu-item" type="button" data-action="browse-upload-folder">${icon('folderOpen')}上传文件夹</button>
-            <button class="browse-menu-item" type="button" data-action="browse-offline">${icon('cloud')}离线下载</button>` : ''}
+            ${canOffline ? `<button class="browse-menu-item" type="button" data-action="browse-offline">${icon('cloud')}离线下载</button>` : ''}
           </div>
         </details>
         <button class="button" type="button" data-action="browse-refresh">${icon('refresh')}刷新</button>
         <button class="button" type="button" data-action="browse-transfer-tasks">${icon('link')}传输任务</button>
-        ${isPan115 ? `
-        <button class="button" type="button" data-action="browse-offline-tasks">${icon('cloud')}离线任务</button>
+        ${canOffline ? `<button class="button" type="button" data-action="browse-offline-tasks">${icon('cloud')}离线任务</button>` : ''}
         <button class="button upload-status-button ${uploadMeta.active > 0 ? 'is-active' : ''}" id="browse-upload-status" type="button" data-action="browse-upload-tasks">
           ${browseUploadStatusButtonHtml(uploadMeta)}
-        </button>` : ''}
+        </button>
       </div>
     </div>
     <div class="browse-layout browse-layout-single">
@@ -2855,7 +2867,7 @@ function openBrowseUploadTasksModal() {
       ${modalHeader({
         eyebrow: 'TASKS',
         title: '任务面板',
-        description: '上传任务记录保存在当前浏览器；115 离线下载任务请点击右上角“离线任务”查看。',
+        description: '上传任务记录保存在当前浏览器；离线下载任务请点击右上角“离线任务”查看。',
       })}
       <div class="task-panel-body">
         <div class="task-panel-toolbar">
@@ -2946,9 +2958,9 @@ function openBrowseOfflineTasksModal() {
     className: 'modal task-panel-modal',
     html: `
       ${modalHeader({
-        eyebrow: '115 OFFLINE',
+        eyebrow: 'OFFLINE DOWNLOAD',
         title: '离线下载任务',
-        description: '实时读取 115 原生云下载任务；完成后文件会出现在保存目录。',
+        description: '读取当前网盘原生离线任务；完成后文件会出现在保存目录。',
       })}
       <div class="task-panel-body">
         <div class="task-panel-toolbar">
@@ -3031,7 +3043,7 @@ function openBrowseOfflineTasksModal() {
           <span class="upload-task-icon ${iconClass}">${icon(iconName)}</span>
           <div class="upload-task-copy">
             <strong title="${esc(task.name || '离线任务')}">${esc(task.name || '离线任务')}</strong>
-            <span>${esc(details.join(' · ') || '等待 115 返回任务信息')}</span>
+            <span>${esc(details.join(' · ') || '等待网盘返回任务信息')}</span>
             ${showProgress ? `<div class="offline-task-progress"><i style="width:${percent}%"></i></div>` : ''}
             ${task.error ? `<em>${esc(task.error)}</em>` : ''}
           </div>
@@ -3484,20 +3496,35 @@ function openTransferJobsModal(focusJobId = '') {
 
 function openBrowseOfflineModal() {
   let target = { ...browseCurrentFolder() };
+  const offlineAccount = state.accounts.find((account) => (
+    account.id === (state.browse.accountId || state.activeAccountId)
+  ));
+  const offlineProvider = accountProviderOf(offlineAccount);
+  const isOpen123 = offlineProvider === '123' && offlineAccount?.loginMode === 'open';
+  const offlineDescription = offlineProvider === '115'
+    ? '使用 115 原生离线下载，支持 HTTP / HTTPS / FTP / MAGNET / ED2K。'
+    : offlineProvider === 'guangya'
+      ? '使用光鸭云盘原生离线下载，支持光鸭云盘支持的下载链接。'
+      : isOpen123
+        ? '使用 123 云盘开放平台离线下载，仅支持 HTTP / HTTPS。'
+        : '使用 123 云盘网页端离线下载，支持 123 云盘支持的下载链接。';
+  const offlineHint = isOpen123
+    ? '123 开放平台不能直接保存到根目录；选择根目录时会保存到“来自:离线下载”目录。'
+    : '下载完成后文件会出现在选定的网盘文件夹里；支持批量提交。';
   const dialog = createDialog({
     className: 'modal',
     html: `
       ${modalHeader({
-        eyebrow: '115 OFFLINE',
+        eyebrow: 'OFFLINE DOWNLOAD',
         title: '新建离线下载',
-        description: '使用 115 原生离线下载，支持 HTTP / HTTPS / FTP / MAGNET / ED2K。',
+        description: offlineDescription,
       })}
       <div class="modal-body">
         <label class="field">
           <span>下载链接</span>
           <textarea class="textarea" id="browse-offline-links" rows="8" placeholder="一行一个链接，可批量提交"></textarea>
         </label>
-        <p class="field-hint" style="margin:7px 0 0">下载完成后文件会出现在选定的 网盘文件夹里。磁力链接可以直接粘贴。</p>
+        <p class="field-hint" style="margin:7px 0 0">${offlineHint}</p>
         <div class="offline-save-path">
           <div>
             <span>保存位置</span>
@@ -3877,7 +3904,7 @@ function organizeTargetCard(target) {
 
 function automationTriggerText(trigger) {
   if (!trigger || !trigger.type) return '未选择触发方式';
-  if (trigger.type === 'offline_complete') return '115 离线下载完成';
+  if (trigger.type === 'offline_complete') return '离线下载完成';
   if (trigger.type === 'interval') return `每 ${trigger.intervalMinutes || 0} 分钟`;
   if (trigger.type === 'weekly') {
     const names = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -4022,7 +4049,7 @@ function automationTriggerDescription(trigger) {
   if (trigger.type === 'daily') return '每天到点自动启动联动';
   if (trigger.type === 'weekly') return '每周到点自动启动联动';
   if (trigger.type === 'interval') return '按固定间隔自动启动联动';
-  if (trigger.type === 'offline_complete') return '115 离线任务完成后启动';
+  if (trigger.type === 'offline_complete') return '离线任务完成后启动';
   return '';
 }
 
@@ -4166,7 +4193,7 @@ function renderAutomations() {
         })}</div>`}
     <div class="panel automation-help-panel">
       <div class="automation-help-grid">
-        <div><strong>触发条件</strong><span>每天、每周、固定间隔，或 115 离线下载完成。</span></div>
+        <div><strong>触发条件</strong><span>每天、每周、固定间隔，或离线下载完成。</span></div>
         <div><strong>执行任务</strong><span>STRM 同步、刮削元数据、Emby 刷库、刷新/执行整理，以及延时。</span></div>
         <div><strong>联动执行</strong><span>追加任意多个任务，按列表顺序依次等待完成。</span></div>
       </div>
@@ -4438,7 +4465,7 @@ function openAutomationTriggerEditor() {
         ${modalHeader({
           eyebrow: 'TRIGGER',
           title: '设置触发条件',
-          description: '选择每天、每周、固定间隔，或 115 离线下载完成后启动。',
+          description: '选择每天、每周、固定间隔，或离线下载完成后启动。',
         })}
         <div class="modal-body">
           <div class="automation-trigger-grid">
@@ -4472,7 +4499,7 @@ function openAutomationTriggerEditor() {
               </label>
             </div>
             <div class="automation-trigger-offline" id="automation-trigger-offline-group">
-              <span>115 离线下载任务完成时触发。首次运行会先记录当前已完成的离线任务作为基线，不会补触发旧任务；同一轮询批次内完成的任务会合并为一次触发。</span>
+              <span>任一网盘离线下载任务完成时触发。首次运行会先记录当前已完成的离线任务作为基线，不会补触发旧任务；同一轮询批次内完成的任务会合并为一次触发。</span>
             </div>
           </div>
         </div>
@@ -4919,7 +4946,7 @@ function openAutomationModal(automation = null) {
                 </label>
               </div>
               <div class="automation-trigger-offline" id="automation-trigger-offline-group" ${trigger.type === 'offline_complete' ? '' : 'hidden'}>
-                <span>115 离线下载任务完成时触发。首次运行会先记录当前已完成的离线任务作为基线，不会补触发旧任务；同一轮询批次内完成的任务会合并为一次触发。</span>
+                <span>任一网盘离线下载任务完成时触发。首次运行会先记录当前已完成的离线任务作为基线，不会补触发旧任务；同一轮询批次内完成的任务会合并为一次触发。</span>
               </div>
             </div>
           </div>
@@ -5599,6 +5626,7 @@ function accountCard(account) {
           <div class="account-name">
             <strong>${esc(accountDisplayName(account))}</strong>
             <span class="provider-badge">${esc(providerText(account))}</span>
+            ${accountProviderOf(account) === '123' && account.loginMode === 'web' ? '<span class="provider-badge">网页登录</span>' : ''}
             ${account.vip ? `<span class="vip-badge">${esc(account.vipLevel || account.vipLabel || 'VIP')}</span>` : ''}
             ${active ? '<span class="account-active-badge">当前账号</span>' : ''}
           </div>
@@ -5646,7 +5674,7 @@ function accountsCard() {
         ${accounts.length
           ? `<div class="account-list">${accounts.map(accountCard).join('')}</div>`
           : `<div class="account-empty">${icon('cloud')}<div><strong>还没有网盘账号</strong><span>添加 115、123 或光鸭云盘账号后，即可浏览目录、生成 STRM 和播放。</span></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="button sm primary" type="button" data-action="add-account">${icon('plus')}添加 115</button><button class="button sm" type="button" data-action="add-account-123">${icon('plus')}添加 123 云盘</button><button class="button sm" type="button" data-action="add-account-guangya">${icon('plus')}添加光鸭云盘</button></div></div>`}
-        <p class="field-hint" style="margin:10px 0 0">登录凭证只保存在服务端 <span class="mono">/data/config.json</span>，不会回传到浏览器。115 使用 Cookie；123 云盘使用开放平台 Client ID / Client Secret；光鸭云盘使用手机短信登录。</p>
+        <p class="field-hint" style="margin:10px 0 0">登录凭证只保存在服务端 <span class="mono">/data/config.json</span>，不会回传到浏览器。115 使用 Cookie；123 云盘支持开放平台、手机号密码或 123 App 扫码；光鸭云盘使用手机短信登录。</p>
       </div>
     </section>
   `;
@@ -7884,6 +7912,156 @@ function stopQr() {
   state.qr = null;
 }
 
+function qr123ImageDataUrl(content) {
+  const generator = globalThis.qrcode;
+  if (typeof generator !== 'function') throw new Error('二维码组件未加载，请刷新页面重试');
+  const qr = generator(0, 'M');
+  qr.addData(content);
+  qr.make();
+  return qr.createDataURL(6, 2);
+}
+
+function openQr123Modal(options = {}) {
+  if (state.qr123) {
+    state.qr123.stopped = true;
+    state.qr123.dialog?._smartClose?.();
+    stopQr123();
+  }
+  const accountId = String(options.accountId || '');
+  const dialog = createDialog({
+    className: 'modal qr-modal',
+    html: `
+      ${modalHeader({
+        eyebrow: '123PAN APP LOGIN',
+        title: accountId ? '重新扫码登录 123 云盘' : '扫码添加 123 云盘',
+        description: accountId
+          ? '扫码后会把新的登录凭证更新到该账号。'
+          : '打开 123 云盘 App 扫一扫并确认，扫码成功后自动添加账号。',
+      })}
+      <div class="modal-body">
+        <div class="qr-layout" id="qr-123-layout">
+          <div class="qr-frame"><div class="loading-mark">${icon('loader')}</div></div>
+          <div class="qr-status"><i class="dot"></i><span>正在获取二维码…</span></div>
+          <p class="qr-note">SmartPan 只保存登录凭证，不会保存密码，也不会上传网盘内容。请在 123 云盘 App 中扫码并确认登录。</p>
+        </div>
+      </div>
+    `,
+  });
+  state.qr123 = {
+    dialog,
+    sessionId: null,
+    stopped: false,
+    accountId,
+    name: String(options.name || ''),
+    failures: 0,
+  };
+  dialog.addEventListener('close', () => {
+    if (state.qr123?.dialog === dialog) stopQr123();
+  });
+  startQr123(dialog).catch((error) => {
+    renderQr123Error(dialog, error.message);
+  });
+}
+
+function stopQr123() {
+  if (state.qr123) state.qr123.stopped = true;
+  state.qr123 = null;
+}
+
+async function startQr123(dialog) {
+  const session = state.qr123;
+  if (!session || session.dialog !== dialog) return;
+  const layout = dialog.querySelector('#qr-123-layout');
+  if (!layout) return;
+  session.stopped = false;
+  session.failures = 0;
+  layout.innerHTML = `
+    <div class="qr-frame"><div class="loading-mark">${icon('loader')}</div></div>
+    <div class="qr-status"><i class="dot"></i><span>正在获取二维码…</span></div>
+    <p class="qr-note">二维码由 123 云盘生成，仅用于本次登录。</p>
+  `;
+  const result = await api('/api/accounts/123/qr/start', {
+    method: 'POST',
+    body: { accountId: session.accountId || '', name: session.name || '' },
+  });
+  if (!state.qr123 || state.qr123 !== session || session.stopped || !dialog.open) return;
+  session.sessionId = result.sessionId;
+  const imageUrl = qr123ImageDataUrl(result.qrContent || '');
+  layout.innerHTML = `
+    <div class="qr-frame"><img src="${esc(imageUrl)}" alt="123 云盘登录二维码" /></div>
+    <div class="qr-status" id="qr-123-status"><i class="dot"></i><span>等待扫码…</span></div>
+    <p class="qr-note">打开 123 云盘 App 扫一扫，扫码后请在手机上确认登录。二维码约 ${Math.max(1, Math.round((Number(result.expiresIn) || 180) / 60))} 分钟有效。</p>
+  `;
+  hydrate(dialog);
+  runQr123Loop(dialog, session);
+}
+
+function renderQr123Error(dialog, message) {
+  const layout = dialog?.querySelector?.('#qr-123-layout');
+  if (!layout) return;
+  layout.innerHTML = `
+    <div class="qr-frame" style="color:var(--muted)">${icon('alert')}</div>
+    <div class="qr-status"><i class="dot" style="background:var(--red);animation:none"></i><span>${esc(message || '登录失败')}</span></div>
+    <button class="button primary" type="button" data-action="qr123-restart" style="margin-top:15px">${icon('refresh')}重新获取</button>
+  `;
+  hydrate(layout);
+}
+
+async function runQr123Loop(dialog, session) {
+  while (state.qr123 === session && !session.stopped && dialog.open) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (state.qr123 !== session || session.stopped || !dialog.open) return;
+    let result;
+    try {
+      result = await api('/api/accounts/123/qr/poll', {
+        method: 'POST',
+        body: { sessionId: session.sessionId },
+      });
+      session.failures = 0;
+    } catch (error) {
+      session.failures += 1;
+      if (session.failures >= 3) {
+        session.stopped = true;
+        renderQr123Error(dialog, error.message);
+        return;
+      }
+      continue;
+    }
+    if (state.qr123 !== session || session.stopped || !dialog.open) return;
+    if (result.status === 'success') {
+      session.stopped = true;
+      state.qr123 = null;
+      dialog._smartClose();
+      resetBrowse();
+      toast(
+        `${session.accountId ? '账号已重新登录' : '已添加 123 云盘账号'}：${result.account?.name || result.account?.userName || '登录成功'}`,
+        'success',
+      );
+      await refreshCore();
+      await renderRoute(false);
+      return;
+    }
+    const statusElement = dialog.querySelector('#qr-123-status');
+    if (result.status === 'scanned') {
+      if (statusElement) statusElement.innerHTML = '<i class="dot"></i><span>已扫码，请在手机上确认登录…</span>';
+      continue;
+    }
+    if (result.status === 'waiting') {
+      if (statusElement) statusElement.innerHTML = '<i class="dot"></i><span>等待扫码…</span>';
+      continue;
+    }
+    session.stopped = true;
+    if (result.status === 'expired') {
+      renderQr123Error(dialog, '二维码已过期，请重新获取');
+    } else if (result.status === 'rejected') {
+      renderQr123Error(dialog, result.message || '已取消登录，请重新获取二维码');
+    } else {
+      renderQr123Error(dialog, '扫码登录失败，请重新获取二维码');
+    }
+    return;
+  }
+}
+
 async function startQr(dialog) {
   const session = state.qr;
   if (!session || session.dialog !== dialog) return;
@@ -8314,7 +8492,7 @@ function openAddAccountChoice() {
           </div>
           <div style="min-width:240px">
             <strong>123 云盘</strong>
-            <span>使用开放平台 Client ID / Client Secret。需要先在 123 云盘开通开发者权益包。</span>
+            <span>支持开放平台 Client ID / Client Secret、手机号密码，或使用 123 云盘 App 扫码登录。</span>
             <div style="margin-top:12px"><button class="button" type="button" id="add-account-choice-123">${icon('plus')}添加 123 云盘</button></div>
           </div>
           <div style="min-width:240px">
@@ -8345,13 +8523,16 @@ function openAddAccountChoice() {
 
 function openAccount123Modal(account = null) {
   const editing = Boolean(account);
+  const webAccount = editing && account.loginMode === 'web';
   const dialog = createDialog({
     backdropClose: false,
     html: `
       ${modalHeader({
-        eyebrow: editing ? 'EDIT 123PAN ACCOUNT' : 'ADD 123PAN ACCOUNT',
-        title: editing ? '编辑 123 云盘账号' : '添加 123 云盘账号',
-        description: '使用 123 云盘开放平台凭证接入，需要先在 123 云盘开通开发者权益包。',
+        eyebrow: editing ? (webAccount ? 'EDIT 123PAN WEB ACCOUNT' : 'EDIT 123PAN ACCOUNT') : 'ADD 123PAN ACCOUNT',
+        title: editing ? (webAccount ? '编辑 123 云盘网页账号' : '编辑 123 云盘账号') : '添加 123 云盘账号',
+        description: webAccount
+          ? '此账号通过 123 云盘网页端登录（App 扫码或手机号密码），不保存密码。'
+          : '可以使用开放平台凭证、手机号密码或 123 云盘 App 扫码登录。',
       })}
       <form id="account-123-form">
         <div class="modal-body">
@@ -8361,21 +8542,30 @@ function openAccount123Modal(account = null) {
             <input class="input" id="account-123-name" value="${esc(account?.name || '')}" placeholder="例如：123 主账号" maxlength="60" autocomplete="off" />
             <span class="field-hint">用于媒体库、整理目录和播放链接选择账号时区分。</span>
           </div>
-          <div class="field" style="margin-top:14px">
-            <label for="account-123-client-id">Client ID</label>
-            <input class="input" id="account-123-client-id" value="${esc(account?.clientId || '')}" placeholder="123 云盘开放平台 client_id" autocomplete="off" />
-          </div>
-          <div class="field" style="margin-top:14px">
-            <label for="account-123-client-secret">Client Secret</label>
-            <input class="input" id="account-123-client-secret" type="password" placeholder="${editing && account?.hasClientSecret ? '留空则保持现有 Client Secret' : '123 云盘开放平台 client_secret'}" autocomplete="new-password" />
-            <span class="field-hint">Client Secret 只保存在服务端，不会回传到浏览器。编辑账号时留空表示不修改。</span>
-          </div>
-          ${editing ? `<div class="pipeline-tip" style="margin-top:12px">${icon('info')}<span>UID ${esc(account.userId || '—')} · ${esc(accountExpireLabel(account))} · ${account.spaceTotal > 0 ? `${fmtBytes(account.spaceUsed)} / ${fmtBytes(account.spaceTotal)}` : '容量未知'}</span></div>` : ''}
+          ${webAccount ? `
+            <div class="pipeline-tip" style="margin-top:12px">${icon('info')}<span>123 网页端登录 · UID ${esc(account.userId || '—')} · ${esc(accountExpireLabel(account))} · ${account.spaceTotal > 0 ? `${fmtBytes(account.spaceUsed)} / ${fmtBytes(account.spaceTotal)}` : '容量未知'}</span></div>
+            <p class="field-hint" style="margin-top:12px">登录凭证只保存在服务端；需要重新登录时可以使用“重新扫码登录”或“用密码重新登录”。SmartPan 不会保存密码。</p>
+          ` : `
+            <div class="field" style="margin-top:14px">
+              <label for="account-123-client-id">Client ID</label>
+              <input class="input" id="account-123-client-id" value="${esc(account?.clientId || '')}" placeholder="123 云盘开放平台 client_id" autocomplete="off" />
+            </div>
+            <div class="field" style="margin-top:14px">
+              <label for="account-123-client-secret">Client Secret</label>
+              <input class="input" id="account-123-client-secret" type="password" placeholder="${editing && account?.hasClientSecret ? '留空则保持现有 Client Secret' : '123 云盘开放平台 client_secret'}" autocomplete="new-password" />
+              <span class="field-hint">Client Secret 只保存在服务端，不会回传到浏览器。编辑账号时留空表示不修改。</span>
+            </div>
+            ${editing ? `<div class="pipeline-tip" style="margin-top:12px">${icon('info')}<span>UID ${esc(account.userId || '—')} · ${esc(accountExpireLabel(account))} · ${account.spaceTotal > 0 ? `${fmtBytes(account.spaceUsed)} / ${fmtBytes(account.spaceTotal)}` : '容量未知'}</span></div>` : ''}
+            ${editing ? `<p class="field-hint" style="margin-top:12px">如需改用网页登录，可使用下方“改用手机号密码”或“改用 App 扫码”，登录成功后会替换当前开放平台凭证。</p>` : ''}
+            ${!editing ? `<p class="field-hint" style="margin-top:12px">开放平台方式需要开通开发者权益包；如果暂时没有，请使用下方的“App 扫码添加”。</p>` : ''}
+          `}
         </div>
         <div class="modal-foot">
-          <span class="foot-note">保存时会调用 123 云盘开放平台验证并获取账号信息。</span>
+          <button class="button" type="button" id="account-123-password">${icon('shield')}${webAccount ? '用密码重新登录' : (editing ? '改用手机号密码' : '手机号密码登录')}</button>
+          ${webAccount ? `<button class="button" type="button" id="account-123-qr">${icon('qr')}重新扫码登录</button>` : `<button class="button" type="button" id="account-123-qr">${icon('qr')}${editing ? '改用 App 扫码' : 'App 扫码添加'}</button>`}
+          <span class="foot-note">${webAccount ? '只改备注可以直接保存。' : (editing ? '保存时会调用开放平台验证账号信息。' : '手机号密码和扫码登录不需要开发者权益包。')}</span>
           <button class="button" type="button" data-action="close-modal">取消</button>
-          <button class="button primary" type="submit" id="account-123-submit">${icon('check')}保存</button>
+          <button class="button primary" type="submit" id="account-123-submit">${icon('check')}${webAccount ? '保存备注' : '保存'}</button>
         </div>
       </form>
     `,
@@ -8384,33 +8574,54 @@ function openAccount123Modal(account = null) {
   const nameInput = dialog.querySelector('#account-123-name');
   const clientIdInput = dialog.querySelector('#account-123-client-id');
   const clientSecretInput = dialog.querySelector('#account-123-client-secret');
+  const passwordButton = dialog.querySelector('#account-123-password');
+  const qrButton = dialog.querySelector('#account-123-qr');
   const errorBox = dialog.querySelector('#account-123-error');
   const submit = dialog.querySelector('#account-123-submit');
+  passwordButton?.addEventListener('click', () => {
+    const name = nameInput.value.trim();
+    dialog._smartClose();
+    openAccount123PasswordModal({ accountId: editing ? account.id : '', name });
+  });
+  qrButton?.addEventListener('click', () => {
+    const name = nameInput.value.trim();
+    dialog._smartClose();
+    openQr123Modal({ accountId: editing ? account.id : '', name });
+  });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     errorBox.classList.remove('show');
-    const clientId = clientIdInput.value.trim();
-    const clientSecret = clientSecretInput.value.trim();
-    if (!clientId) {
-      errorBox.textContent = '请填写 123 云盘 Client ID';
-      errorBox.classList.add('show');
-      return;
-    }
-    if (!editing && !clientSecret) {
-      errorBox.textContent = '请填写 123 云盘 Client Secret';
-      errorBox.classList.add('show');
-      return;
-    }
     setButtonLoading(submit, true);
     try {
-      const body = { provider: '123', name: nameInput.value.trim(), clientId };
-      if (clientSecret) body.clientSecret = clientSecret;
-      if (editing) await api(`/api/accounts/${account.id}`, { method: 'PUT', body });
-      else await api('/api/accounts', { method: 'POST', body });
+      if (webAccount) {
+        await api(`/api/accounts/${account.id}`, {
+          method: 'PUT',
+          body: { name: nameInput.value.trim() },
+        });
+      } else {
+        const clientId = clientIdInput?.value.trim() || '';
+        const clientSecret = clientSecretInput?.value.trim() || '';
+        if (!clientId) {
+          errorBox.textContent = '请填写 123 云盘 Client ID';
+          errorBox.classList.add('show');
+          setButtonLoading(submit, false);
+          return;
+        }
+        if (!editing && !clientSecret) {
+          errorBox.textContent = '请填写 123 云盘 Client Secret';
+          errorBox.classList.add('show');
+          setButtonLoading(submit, false);
+          return;
+        }
+        const body = { provider: '123', name: nameInput.value.trim(), clientId };
+        if (clientSecret) body.clientSecret = clientSecret;
+        if (editing) await api(`/api/accounts/${account.id}`, { method: 'PUT', body });
+        else await api('/api/accounts', { method: 'POST', body });
+      }
       dialog._smartClose();
       await refreshCore();
       await renderRoute(false);
-      toast(editing ? '123 云盘账号已更新' : '123 云盘账号已添加', 'success');
+      toast(webAccount ? '123 云盘账号备注已更新' : (editing ? '123 云盘账号已更新' : '123 云盘账号已添加'), 'success');
     } catch (error) {
       errorBox.textContent = error.message;
       errorBox.classList.add('show');
@@ -8418,6 +8629,81 @@ function openAccount123Modal(account = null) {
     }
   });
   setTimeout(() => nameInput.focus(), 80);
+}
+
+function openAccount123PasswordModal(options = {}) {
+  const accountId = String(options.accountId || '');
+  const name = String(options.name || '');
+  const dialog = createDialog({
+    backdropClose: false,
+    html: `
+      ${modalHeader({
+        eyebrow: '123PAN WEB LOGIN',
+        title: accountId ? '更新 123 云盘登录' : '手机号密码登录',
+        description: '使用 123 云盘手机号 / 账号和密码登录网页端。只保存登录凭证，不保存密码。',
+      })}
+      <form id="account-123-password-form">
+        <div class="modal-body">
+          <div class="form-error" id="account-123-password-error"></div>
+          <div class="field">
+            <label for="account-123-password-account">手机号 / 账号</label>
+            <input class="input" id="account-123-password-account" placeholder="输入 123 云盘手机号、邮箱或账号" autocomplete="username" />
+          </div>
+          <div class="field" style="margin-top:14px">
+            <label for="account-123-password-value">密码</label>
+            <input class="input" id="account-123-password-value" type="password" placeholder="输入 123 云盘登录密码" autocomplete="current-password" />
+          </div>
+          <p class="field-hint" style="margin-top:12px">123 云盘网页端登录接口可能触发图形验证码或安全验证；如果登录失败，请按接口提示处理后再试。SmartPan 不会保存这里输入的密码。</p>
+        </div>
+        <div class="modal-foot">
+          <span class="foot-note">${name ? `账号备注：${esc(name)}` : '登录成功后会替换当前 123 云盘登录凭证。'}</span>
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="submit" id="account-123-password-submit">${icon('check')}${accountId ? '登录并更新' : '登录并添加'}</button>
+        </div>
+      </form>
+    `,
+  });
+  const form = dialog.querySelector('#account-123-password-form');
+  const accountInput = dialog.querySelector('#account-123-password-account');
+  const passwordInput = dialog.querySelector('#account-123-password-value');
+  const errorBox = dialog.querySelector('#account-123-password-error');
+  const submit = dialog.querySelector('#account-123-password-submit');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    errorBox.classList.remove('show');
+    const account = accountInput.value.trim();
+    const password = passwordInput.value;
+    if (!account) {
+      errorBox.textContent = '请填写 123 云盘手机号 / 账号';
+      errorBox.classList.add('show');
+      return;
+    }
+    if (!password) {
+      errorBox.textContent = '请填写 123 云盘密码';
+      errorBox.classList.add('show');
+      return;
+    }
+    setButtonLoading(submit, true);
+    try {
+      const result = await api('/api/accounts/123/password', {
+        method: 'POST',
+        body: { accountId, name, account, password },
+      });
+      dialog._smartClose();
+      resetBrowse();
+      toast(
+        `${accountId ? '123 云盘账号已更新' : '123 云盘账号已添加'}：${result.account?.name || result.account?.userName || '登录成功'}`,
+        'success',
+      );
+      await refreshCore();
+      await renderRoute(false);
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.classList.add('show');
+      setButtonLoading(submit, false);
+    }
+  });
+  setTimeout(() => accountInput.focus(), 80);
 }
 
 function openAccountGuangyaModal(account = null) {
@@ -8828,7 +9114,7 @@ function openHelp() {
       <div class="modal-body">
         <div class="help-section">
           <h3>1 · 连接网盘账号</h3>
-          <p>在「设置 → 网盘账号」中添加 115 网盘（扫码或 Cookie）、123 云盘（Client ID / Client Secret）或光鸭云盘（短信验证码）。登录凭证只保存在服务端 <span class="mono">/data/config.json</span>。</p>
+          <p>在「设置 → 网盘账号」中添加 115 网盘（扫码或 Cookie）、123 云盘（开放平台凭证、手机号密码或 123 App 扫码）或光鸭云盘（短信验证码）。登录凭证只保存在服务端 <span class="mono">/data/config.json</span>。</p>
         </div>
         <div class="help-section">
           <h3>2 · 设置播放地址</h3>
@@ -9998,6 +10284,23 @@ document.addEventListener('click', async (event) => {
         };
         startQr(dialog).catch((error) => {
           renderQrError(dialog, error.message);
+        });
+        break;
+      }
+      case 'qr123-restart': {
+        const dialog = actionElement.closest('dialog');
+        const previous = state.qr123;
+        if (state.qr123) state.qr123.stopped = true;
+        state.qr123 = {
+          dialog,
+          sessionId: null,
+          stopped: false,
+          accountId: previous?.accountId || '',
+          name: previous?.name || '',
+          failures: 0,
+        };
+        startQr123(dialog).catch((error) => {
+          renderQr123Error(dialog, error.message);
         });
         break;
       }

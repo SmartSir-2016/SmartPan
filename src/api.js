@@ -14,6 +14,7 @@ import {
 } from './errors.js';
 import { Pan115Client, normalizeCookie, sortFileEntries } from './pan115.js';
 import { normalize123Credentials } from './pan123.js';
+import { createQrLoginSession, login123WithPassword, pollQrLogin } from './pan123web.js';
 import { TransferManager } from './transfer.js';
 import {
   GUANGYA_DEFAULT_CLIENT_ID,
@@ -53,6 +54,7 @@ import { AUTOMATION_ACTION_TYPES, AUTOMATION_TRIGGER_TYPES, normalizeAutomation 
 
 const BODY_LIMIT = 1024 * 1024;
 const QR_TTL_MS = 5 * 60 * 1000;
+const PAN123_QR_TTL_MS = 5 * 60 * 1000;
 
 const VIDEO_MIME = {
   mp4: 'video/mp4',
@@ -179,6 +181,7 @@ function accountView(account, activeId = '') {
     spaceUsed: used,
     spacePercent: total > 0 ? Math.min(100, Math.round((used / total) * 1000) / 10) : 0,
     provider: accountProvider(account),
+    loginMode: accountProvider(account) === '123' ? (account.loginMode === 'web' ? 'web' : 'open') : '',
     clientId: account.clientId || '',
     phoneNumber: account.phoneNumber || '',
     hasClientSecret: Boolean(account.clientSecret),
@@ -581,6 +584,7 @@ function decodeName(value) {
 
 export function createApi({ config, store, sync, auth, proxies, organizer, logs, logger = console, webdav = null, mounts = null, posterwall = null, automations = null }) {
   const qrSessions = new Map();
+  const pan123QrSessions = new Map();
   const panCache = new Map();
   const playPanCache = new Map();
   const accountRefreshAt = new Map();
@@ -615,6 +619,32 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
         requestIntervalMs: interval,
         writeIntervalMs: interval,
         onTokens: accountTokenSaver(store, account?.id || ''),
+        onOfflineTasks: (tasks) => {
+          const current = account?.id ? store.getAccount(account.id) : null;
+          if (!current) return;
+          store.upsertAccount({
+            ...current,
+            id: current.id,
+            offlineTasks: tasks,
+          });
+        },
+        onUnauthorized: accountProvider(account) === '123' && account?.loginMode === 'web'
+          ? () => {
+            const current = account?.id ? store.getAccount(account.id) : null;
+            if (!current || (!current.connected && !current.accessToken)) return;
+            store.upsertAccount({
+              ...current,
+              id: current.id,
+              accessToken: '',
+              tokenExpiresAt: '',
+              connected: false,
+            });
+            panCache.delete(current.id);
+            for (const key of [...playPanCache.keys()]) {
+              if (key.startsWith(`${current.id}|`)) playPanCache.delete(key);
+            }
+          }
+          : undefined,
       }));
       panCache.set(key, { pan, signature });
       return pan;
@@ -665,13 +695,11 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
     }
   }
 
-  function require115Account(accountId = '') {
+  function requireOfflineAccount(accountId = '') {
+    requireConnected(accountId);
     const account = accountFor(accountId);
-    if (!accountHasCredentials(account) && !(!account && store.settings.cookie)) {
-      throw new AppError(401, '请先连接 115 网盘', 'pan_not_connected');
-    }
-    if (account && accountProvider(account) !== '115') {
-      throw new AppError(400, '该功能目前只支持 115 网盘账号', 'pan_provider_unsupported');
+    if (account && !['115', '123', 'guangya'].includes(accountProvider(account))) {
+      throw new AppError(400, '该网盘暂时不支持离线下载', 'pan_provider_unsupported');
     }
   }
 
@@ -710,6 +738,14 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
 
   function tokenFields(pan) {
     if (pan?.provider === '123') {
+      if (pan.loginMode === 'web') {
+        return {
+          loginMode: 'web',
+          accessToken: pan.accessToken || '',
+          loginUuid: pan.loginUuid || '',
+          tokenExpiresAt: '',
+        };
+      }
       return {
         accessToken: pan.accessToken || '',
         tokenExpiresAt: pan.tokenExpiresAt ? new Date(pan.tokenExpiresAt).toISOString() : '',
@@ -733,6 +769,63 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
       return fields;
     }
     return {};
+  }
+
+  async function save123WebAccount({
+    existingId = '',
+    name = '',
+    token = '',
+    loginUuid = '',
+    deviceType = '',
+    osVersion = '',
+    makeActive = false,
+  } = {}) {
+    const existing = existingId ? store.getAccount(existingId) : null;
+    if (existingId && !existing) throw notFound('网盘账号不存在');
+    const draft = {
+      provider: '123',
+      loginMode: 'web',
+      accessToken: token,
+      loginUuid,
+      deviceType,
+      osVersion,
+    };
+    const pan = createPanClient(panOptionsForAccount(draft, store.settings, {
+      requestIntervalMs: store.settings.requestIntervalMs,
+    }));
+    const detail = await pan.getAccountDetail();
+    if (existing?.userId && detail.userId && String(existing.userId) !== String(detail.userId)) {
+      throw conflict('登录账号与当前 123 云盘账号不一致，请使用同一个账号');
+    }
+    if (detail.userId && store.accounts.some((item) => (
+      item.id !== existing?.id
+      && accountProvider(item) === '123'
+      && item.userId === String(detail.userId)
+    ))) {
+      throw conflict('这个 123 云盘账号已经添加过了');
+    }
+    const account = store.upsertAccount({
+      ...(existing || {}),
+      ...draft,
+      ...detail,
+      ...tokenFields(pan),
+      id: existing?.id,
+      provider: '123',
+      loginMode: 'web',
+      loginUuid,
+      deviceType,
+      osVersion,
+      clientId: '',
+      clientSecret: '',
+      connected: true,
+      name: name || existing?.name || detail.userName || '123 账号',
+    });
+    if (!existing && (!store.settings.activeAccountId || makeActive)) {
+      store.setActiveAccount(account.id);
+    }
+    panCache.clear();
+    playPanCache.clear();
+    return { account: store.getAccount(account.id), existing };
   }
 
   const COVER_TYPES = {
@@ -1754,7 +1847,7 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
     if (url.pathname === '/api/115/files/offline' && method === 'GET') {
       const accountId = String(url.searchParams.get('accountId') || '').trim();
       if (accountId && !store.getAccount(accountId)) throw notFound('网盘账号不存在');
-      require115Account(accountId);
+      requireOfflineAccount(accountId);
       const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
       const result = await getPan(accountId).offlineTaskList(page);
       sendJson(res, 200, result);
@@ -1769,9 +1862,9 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
       const urls = rawLinks.map((value) => String(value || '').trim()).filter(Boolean);
       if (urls.length === 0) throw badRequest('请填写离线下载链接');
       if (urls.length > 200) throw badRequest('一次最多提交 200 条离线链接');
-      if (!/^\d+$/.test(targetCid)) throw badRequest('保存目录 CID 不正确');
+      if (!isPanItemId(targetCid)) throw badRequest('保存目录 CID 不正确');
       if (accountId && !store.getAccount(accountId)) throw notFound('网盘账号不存在');
-      require115Account(accountId);
+      requireOfflineAccount(accountId);
       await getPan(accountId).offlineAdd(urls, targetCid);
       sendJson(res, 200, { ok: true, count: urls.length });
       return true;
@@ -1782,20 +1875,21 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
       const cid = String(url.searchParams.get('cid') || '0');
       const rawName = String(url.searchParams.get('filename') || '').trim();
       const filename = path.basename(rawName);
-      if (!/^\d+$/.test(cid)) throw badRequest('目标文件夹 CID 不正确');
+      if (!isPanItemId(cid)) throw badRequest('目标文件夹 CID 不正确');
       if (!filename || filename !== rawName || filename === '.' || filename === '..' || /[\\/]/.test(filename) || filename.length > 255) throw badRequest('上传文件名不正确');
       if (accountId && !store.getAccount(accountId)) throw notFound('网盘账号不存在');
-      require115Account(accountId);
+      requireConnected(accountId);
       const declared = Number(req.headers['content-length'] || 0);
       if (declared > 5 * 1024 * 1024 * 1024) throw badRequest('单个文件不能超过 5GB');
       const pan = getPan(accountId);
       const account = accountFor(accountId);
+      const provider = account ? accountProvider(account) : '115';
       let userId = String(account?.userId || '');
-      if (!userId) {
+      if (provider === '115' && !userId) {
         const detail = await pan.getAccountDetail();
         userId = String(detail?.userId || '');
       }
-      if (!userId) throw badRequest('无法读取 115 用户 ID，请重新连接账号');
+      if (provider === '115' && !userId) throw badRequest('无法读取 115 用户 ID，请重新连接账号');
       let tempPath = '';
       try {
         tempPath = path.join(os.tmpdir(), `smartpan-upload-${crypto.randomBytes(8).toString('hex')}`);
@@ -1939,6 +2033,110 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
       return true;
     }
 
+    if (url.pathname === '/api/accounts/123/qr/start' && method === 'POST') {
+      const body = await readJson(req).catch(() => ({}));
+      const accountId = String(body.accountId || '').trim();
+      const existing = accountId ? store.getAccount(accountId) : null;
+      if (accountId && !existing) throw notFound('网盘账号不存在');
+      if (existing && accountProvider(existing) !== '123') {
+        throw badRequest('只能重新扫码登录 123 云盘账号');
+      }
+      const now = Date.now();
+      for (const [id, session] of pan123QrSessions) {
+        if (now - session.createdAt > PAN123_QR_TTL_MS) pan123QrSessions.delete(id);
+      }
+      const qr = await createQrLoginSession();
+      const sessionId = crypto.randomBytes(12).toString('hex');
+      pan123QrSessions.set(sessionId, {
+        ...qr,
+        accountId: existing?.id || '',
+        name: String(body.name || '').trim().slice(0, 60),
+        makeActive: body.makeActive === true,
+        createdAt: now,
+      });
+      sendJson(res, 200, {
+        sessionId,
+        qrContent: qr.qrContent,
+        expiresIn: qr.expiresIn || 180,
+      });
+      return true;
+    }
+
+    if (url.pathname === '/api/accounts/123/qr/poll' && method === 'POST') {
+      const body = await readJson(req).catch(() => ({}));
+      const sessionId = String(body.sessionId || '').trim();
+      const session = pan123QrSessions.get(sessionId);
+      if (!session) throw notFound('二维码已过期，请重新获取');
+      if (Date.now() - session.createdAt > PAN123_QR_TTL_MS) {
+        pan123QrSessions.delete(sessionId);
+        throw badRequest('二维码已过期，请重新获取');
+      }
+      const result = await pollQrLogin({
+        uniID: session.uniID,
+        loginUuid: session.loginUuid,
+      });
+      if (result.status !== 'confirmed') {
+        if (result.status === 'expired' || result.status === 'rejected') {
+          pan123QrSessions.delete(sessionId);
+        }
+        sendJson(res, 200, {
+          status: result.status,
+          message: result.message || '',
+        });
+        return true;
+      }
+      const { account } = await save123WebAccount({
+        existingId: session.accountId,
+        name: session.name,
+        token: result.token,
+        loginUuid: session.loginUuid,
+        deviceType: session.deviceType,
+        osVersion: session.osVersion,
+        makeActive: session.makeActive,
+      });
+      pan123QrSessions.delete(sessionId);
+      sendJson(res, 200, {
+        status: 'success',
+        account: accountView(account, store.settings.activeAccountId),
+        accounts: accountsView(store),
+      });
+      return true;
+    }
+
+    if (url.pathname === '/api/accounts/123/password' && method === 'POST') {
+      const body = await readJson(req);
+      const accountId = String(body.accountId || '').trim();
+      const existing = accountId ? store.getAccount(accountId) : null;
+      if (accountId && !existing) throw notFound('网盘账号不存在');
+      if (existing && accountProvider(existing) !== '123') {
+        throw badRequest('只能更新 123 云盘账号');
+      }
+      const accountName = String(body.account ?? body.passport ?? '').trim();
+      const password = String(body.password || '');
+      if (!accountName || !password) {
+        throw badRequest('请填写 123 云盘手机号/账号和密码');
+      }
+      if (accountName.length > 200 || password.length > 200) {
+        throw badRequest('123 云盘账号或密码过长');
+      }
+      const login = await login123WithPassword({ account: accountName, password });
+      const { account } = await save123WebAccount({
+        existingId: existing?.id || '',
+        name: String(body.name || '').trim().slice(0, 60),
+        token: login.token,
+        loginUuid: login.loginUuid,
+        deviceType: login.deviceType,
+        osVersion: login.osVersion,
+        makeActive: body.makeActive === true,
+      });
+      sendJson(res, 200, {
+        status: 'success',
+        account: accountView(account, store.settings.activeAccountId),
+        accounts: accountsView(store),
+      });
+      return true;
+    }
+
     if (url.pathname === '/api/accounts' && method === 'POST') {
       const body = await readJson(req);
       if (body.provider === 'guangya') {
@@ -1951,6 +2149,7 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
         }
         const draft = {
           provider: '123',
+          loginMode: 'open',
           clientId: credentials.clientId,
           clientSecret: credentials.clientSecret,
           accessToken: credentials.accessToken,
@@ -2264,6 +2463,23 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
         return true;
       }
       if (accountProvider(account) === '123') {
+        if (account.loginMode === 'web') {
+          const updated = store.upsertAccount({
+            ...account,
+            id: account.id,
+            provider: '123',
+            loginMode: 'web',
+            name: String(body.name ?? account.name).trim() || account.name,
+          });
+          if (body.makeActive === true) store.setActiveAccount(updated.id);
+          panCache.clear();
+          playPanCache.clear();
+          sendJson(res, 200, {
+            account: accountView(store.getAccount(updated.id), store.settings.activeAccountId),
+            accounts: accountsView(store),
+          });
+          return true;
+        }
         const clientId = body.clientId !== undefined ? String(body.clientId || '').trim() : account.clientId;
         const clientSecret = String(body.clientSecret || '').trim() || account.clientSecret;
         const secretChanged = clientId !== account.clientId || clientSecret !== account.clientSecret;
@@ -2274,7 +2490,7 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
         let detail = {};
         let token = {};
         if (changed) {
-          const draft = { provider: '123', clientId, clientSecret, accessToken };
+          const draft = { provider: '123', loginMode: 'open', clientId, clientSecret, accessToken };
           const pan = createPanClient(panOptionsForAccount(draft, store.settings, {
             requestIntervalMs: store.settings.requestIntervalMs,
           }));
@@ -2290,6 +2506,7 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
           ...token,
           id: account.id,
           provider: '123',
+          loginMode: 'open',
           clientId,
           clientSecret,
           accessToken: token.accessToken || accessToken,
@@ -2963,7 +3180,7 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
     const mode = match[1];
     const pickCode = decodeName(match[2]);
     const fileName = decodeName(match[3]);
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(pickCode)) {
+    if (!/^[A-Za-z0-9._-]{1,2048}$/.test(pickCode)) {
       sendText(res, 400, '播放文件 ID 不合法');
       return;
     }
@@ -3426,6 +3643,9 @@ export function createApi({ config, store, sync, auth, proxies, organizer, logs,
     const now = Date.now();
     for (const [id, session] of qrSessions) {
       if (now - session.createdAt > QR_TTL_MS) qrSessions.delete(id);
+    }
+    for (const [id, session] of pan123QrSessions) {
+      if (now - session.createdAt > PAN123_QR_TTL_MS) pan123QrSessions.delete(id);
     }
     for (const [id, session] of guangyaSmsSessions) {
       if (now - session.createdAt > GUANGYA_SMS_TTL_MS) guangyaSmsSessions.delete(id);

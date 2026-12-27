@@ -241,6 +241,78 @@ test('离线下载完成会在基线之后触发一次自动联动', async () =>
   }
 });
 
+test('离线下载完成触发器会检查 123 和光鸭云盘账号', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-automation-multi-'));
+  try {
+    const automation = normalizeAutomation({
+      id: 'auto-multi',
+      name: '多网盘离线后执行',
+      trigger: { type: 'offline_complete' },
+      actions: [{ type: 'delay', seconds: 1 }],
+    });
+    const store = {
+      settings: { requestIntervalMs: 0, downloadUserAgent: 'test-ua' },
+      accounts: [
+        {
+          id: 'acc-123',
+          name: '123 账号',
+          provider: '123',
+          loginMode: 'web',
+          accessToken: '123-token',
+          connected: true,
+        },
+        {
+          id: 'acc-gy',
+          name: '光鸭账号',
+          provider: 'guangya',
+          clientId: 'gy-client',
+          accessToken: 'gy-token',
+          refreshToken: 'gy-refresh',
+          connected: true,
+        },
+      ],
+      state: { automations: [automation] },
+      mutate(fn) { fn(this.state); },
+      saveSoon() {},
+    };
+    const tasksByProvider = {
+      '123': [{ id: 'old-123', name: '旧 123', statusKey: 'done', rawStatus: 2 }],
+      guangya: [{ id: 'old-gy', name: '旧光鸭', statusKey: 'done', rawStatus: 2 }],
+    };
+    let providerCalls = [];
+    const manager = new AutomationManager({
+      store,
+      config: { dataDir: path.join(root, 'data') },
+      sync: null,
+      posterwall: null,
+      organizer: null,
+      panFactory: (options) => {
+        providerCalls.push(options.provider);
+        return {
+          offlineTaskList: async () => ({
+            source: options.provider,
+            tasks: tasksByProvider[options.provider] || [],
+          }),
+        };
+      },
+    });
+    await manager.loadOfflineState();
+    await manager.pollOfflineIfDue();
+    assert.equal(manager.queue.length, 0, '第一次轮询只建立基线');
+    assert.deepEqual(providerCalls.sort(), ['123', 'guangya']);
+    tasksByProvider['123'].push({ id: 'new-123', name: '新 123', statusKey: 'done', rawStatus: 2 });
+    tasksByProvider.guangya.push({ id: 'new-gy', name: '新光鸭', statusKey: 'done', rawStatus: 2 });
+    manager.lastOfflinePollAt = 0;
+    manager.active = { automationId: 'other-workflow' };
+    await manager.pollOfflineIfDue();
+    assert.equal(manager.queue.length, 1);
+    assert.equal(manager.queue[0].context.tasks.length, 2);
+    assert.deepEqual(manager.queue[0].context.tasks.map((task) => task.accountId).sort(), ['acc-123', 'acc-gy']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('自动联动按顺序等待并执行多个任务', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'smartpan-automation-actions-'));
   try {

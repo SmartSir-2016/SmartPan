@@ -39,7 +39,7 @@ export function parsePlayUrlPickCode(value) {
     return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-  const match = parsed.pathname.match(/^\/api\/play\/(?:proxy|redirect)\/([A-Za-z0-9._-]{1,128})\//);
+  const match = parsed.pathname.match(/^\/api\/play\/(?:proxy|redirect)\/([A-Za-z0-9._-]{1,2048})\//);
   if (!match) return null;
   return match[1];
 }
