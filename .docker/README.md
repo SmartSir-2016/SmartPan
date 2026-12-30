@@ -7,7 +7,7 @@ SmartPan 是一个轻量、可自托管的媒体工作台：把 **115 / 123 / �
 ## Docker 镜像
 
 ```bash
-docker pull smartsir2016/smartpan:1.0.7
+docker pull smartsir2016/smartpan:1.0.8
 docker pull smartsir2016/smartpan:latest
 ```
 

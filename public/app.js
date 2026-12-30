@@ -278,6 +278,11 @@ const PROJECT_URL = 'https://github.com/SmartSir-2016/SmartPan';
 
 // 当前版本的本地更新说明；有新版本时关于弹窗优先展示 GitHub Release 内容。
 const RELEASE_NOTES = {
+  '1.0.8': [
+    '刮削设置重新排序：TMDB、封面预览、缺失自动跳过、JAV、字幕下载、写入策略',
+    '刮削设置主标题字体加大一号',
+    'JAV 手动匹配默认选择 JavBus',
+  ],
   '1.0.7': [
     '123 云盘新增 123 App 扫码登录，无需开通开发者权益包',
     '123 云盘账号可选择开放平台凭证或 App 扫码；已有账号可点击“改用 App 扫码”',
@@ -1530,7 +1535,7 @@ function openPosterSettingsModal() {
       <form id="poster-settings-form">
         <div class="modal-body">
           <div class="poster-settings-section">
-            <div class="poster-settings-title">图片与信息（TMDB）</div>
+            <div class="poster-settings-title poster-settings-title-lg">图片与信息（TMDB）</div>
             <div class="poster-option-grid">
               ${imageOptions.map(([key, label, hint]) => `
                 <label class="poster-option">
@@ -1545,7 +1550,26 @@ function openPosterSettingsModal() {
             </label>
           </div>
           <div class="poster-settings-section">
-            <div class="poster-settings-title">JAV 番号刮削</div>
+            <div class="poster-settings-title">封面预览</div>
+            <label class="poster-option poster-option-wide">
+              <input type="checkbox" id="poster-remote-preview" ${settings.remotePreview !== false ? 'checked' : ''} />
+              <span><strong>允许 TMDB 远程封面预览</strong><small>本地没有封面时从 TMDB 显示；关闭后本地没图就显示占位图。</small></span>
+            </label>
+            <label class="poster-option poster-option-wide">
+              <input type="checkbox" id="poster-auto-download" ${settings.autoDownloadPoster !== false ? 'checked' : ''} />
+              <span><strong>自动下载封面到本地</strong><small>卡片显示远程封面时自动写入 poster.jpg；关闭后只在线预览，不写本地。</small></span>
+            </label>
+          </div>
+          <div class="poster-settings-section">
+            <div class="poster-settings-title">缺失自动跳过</div>
+            <label class="field">
+              <span>连续刮削次数</span>
+              <input class="input" id="poster-missing-skip-after" type="number" min="0" max="100" step="1" value="${esc(settings.missingSkipAfter ?? 3)}" />
+              <span class="field-hint">同一影片连续刮削 N 次后仍然缺失或部分缺失，后续自动刮削会跳过它；JAV 条目只要仍有缺失，会自动重试并优先寻找带封面的源。点卡片上的“匹配”或“重刮”会清空次数并重新处理。填 0 表示不自动跳过。</span>
+            </label>
+          </div>
+          <div class="poster-settings-section">
+            <div class="poster-settings-title poster-settings-title-lg">JAV 番号刮削</div>
             <p class="poster-settings-desc">选择要走 JAV（日本番号）刮削的媒体库；所选媒体库里的电影走 JAV，其他媒体库继续走 TMDB。JAV 只作用于电影条目，代理沿用「设置 → 整理设置」中的 TMDB 代理。</p>
             <div class="jav-settings-label">选择媒体库</div>
             <div class="jav-library-grid">
@@ -1658,28 +1682,7 @@ function openPosterSettingsModal() {
             </div>
           </div>
           <div class="poster-settings-section">
-            <div class="poster-settings-title">写入策略</div>
-            <div class="poster-write-options">
-              <label class="poster-radio ${settings.writeMode !== 'overwrite' ? 'active' : ''}">
-                <input type="radio" name="poster-write-mode" value="fill" ${settings.writeMode !== 'overwrite' ? 'checked' : ''} />
-                <span><strong>补缺</strong><small>只写入不存在的图片和 NFO，已有文件保持不动。</small></span>
-              </label>
-              <label class="poster-radio ${settings.writeMode === 'overwrite' ? 'active' : ''}">
-                <input type="radio" name="poster-write-mode" value="overwrite" ${settings.writeMode === 'overwrite' ? 'checked' : ''} />
-                <span><strong>覆盖已有</strong><small>重新刮削并覆盖选中的图片和 NFO；开始按钮会处理全部条目。</small></span>
-              </label>
-            </div>
-          </div>
-          <div class="poster-settings-section">
-            <div class="poster-settings-title">缺失自动跳过</div>
-            <label class="field">
-              <span>连续刮削次数</span>
-              <input class="input" id="poster-missing-skip-after" type="number" min="0" max="100" step="1" value="${esc(settings.missingSkipAfter ?? 3)}" />
-              <span class="field-hint">同一影片连续刮削 N 次后仍然缺失或部分缺失，后续自动刮削会跳过它；JAV 条目只要仍有缺失，会自动重试并优先寻找带封面的源。点卡片上的“匹配”或“重刮”会清空次数并重新处理。填 0 表示不自动跳过。</span>
-            </label>
-          </div>
-          <div class="poster-settings-section">
-            <div class="poster-settings-title">字幕下载</div>
+            <div class="poster-settings-title poster-settings-title-lg">字幕下载</div>
             <label class="field">
               <span>下载语言</span>
               <input class="input" id="poster-subtitle-languages" value="${esc((settings.subtitles?.languages || ['zh-CN']).join(', '))}" placeholder="zh-CN, zh-TW, en-US" autocomplete="off" />
@@ -1740,15 +1743,17 @@ function openPosterSettingsModal() {
             <span class="field-hint">射手影音会读取 STRM 里的播放地址、通过 SmartPan 播放代理获取少量视频片段来计算哈希；如果当前网络无法访问该播放地址，会提示失败。解析其它字幕源只填写你实际要用的账号或 Cookie 即可。</span>
           </div>
           <div class="poster-settings-section">
-            <div class="poster-settings-title">封面预览</div>
-            <label class="poster-option poster-option-wide">
-              <input type="checkbox" id="poster-remote-preview" ${settings.remotePreview !== false ? 'checked' : ''} />
-              <span><strong>允许 TMDB 远程封面预览</strong><small>本地没有封面时从 TMDB 显示；关闭后本地没图就显示占位图。</small></span>
-            </label>
-            <label class="poster-option poster-option-wide">
-              <input type="checkbox" id="poster-auto-download" ${settings.autoDownloadPoster !== false ? 'checked' : ''} />
-              <span><strong>自动下载封面到本地</strong><small>卡片显示远程封面时自动写入 poster.jpg；关闭后只在线预览，不写本地。</small></span>
-            </label>
+            <div class="poster-settings-title poster-settings-title-lg">写入策略</div>
+            <div class="poster-write-options">
+              <label class="poster-radio ${settings.writeMode !== 'overwrite' ? 'active' : ''}">
+                <input type="radio" name="poster-write-mode" value="fill" ${settings.writeMode !== 'overwrite' ? 'checked' : ''} />
+                <span><strong>补缺</strong><small>只写入不存在的图片和 NFO，已有文件保持不动。</small></span>
+              </label>
+              <label class="poster-radio ${settings.writeMode === 'overwrite' ? 'active' : ''}">
+                <input type="radio" name="poster-write-mode" value="overwrite" ${settings.writeMode === 'overwrite' ? 'checked' : ''} />
+                <span><strong>覆盖已有</strong><small>重新刮削并覆盖选中的图片和 NFO；开始按钮会处理全部条目。</small></span>
+              </label>
+            </div>
           </div>
         </div>
         <div class="modal-foot">
@@ -2356,9 +2361,11 @@ function openPosterJavMatchModal(item) {
   const title = item.javTitle || '';
   const configuredSources = state.poster.settings?.jav?.sources || [];
   const currentSource = JAV_MATCH_SOURCES.some(([id]) => id === item.javSource) ? item.javSource : '';
-  const defaultSource = currentSource
-    || configuredSources.find((id) => JAV_MATCH_SOURCES.some(([sourceId]) => sourceId === id))
-    || JAV_MATCH_SOURCES[0][0];
+  const defaultSource = JAV_MATCH_SOURCES.some(([id]) => id === 'javbus')
+    ? 'javbus'
+    : (currentSource
+      || configuredSources.find((id) => JAV_MATCH_SOURCES.some(([sourceId]) => sourceId === id))
+      || JAV_MATCH_SOURCES[0][0]);
   const dialog = createDialog({
     className: 'modal poster-jav-match-modal',
     backdropClose: false,

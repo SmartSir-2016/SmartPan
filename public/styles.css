@@ -7773,6 +7773,11 @@ dialog.modal.poster-settings-modal {
   font-weight: 750;
 }
 
+.poster-settings-title.poster-settings-title-lg {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
 .poster-option-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
